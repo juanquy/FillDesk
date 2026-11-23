@@ -61,43 +61,18 @@ start date, notice period, clearances, references.
 
 ## What it does well
 
-- **One profile, every application.** Identity, links, work history, education,
-  skills, and your own reusable answers, entered once.
-- **Real tailoring.** Keyword overlap re-ranks your bullets so the relevant
-  evidence is on page one; the resume export is single-column, ATS-safe markdown →
-  DOCX or print-to-PDF HTML.
-- **Honest keyword coverage.** It tells you which words in the posting are absent
-  from your resume, instead of inventing an "ATS score" — those scores are
-  per-tenant and undocumented, and no vendor can really give you one.
-- **Works with no API key.** Rule-based packets: template letter, your boilerplate
-  answers matched by intent, skeletons where it would otherwise lie.
-- **Watchable autofill.** Fields highlight green (filled), amber (verify), red
-  (you must answer). Multi-page forms get `Next page` — never `Submit`.
-- **Iframe-aware.** Fills every frame of the tab, because plenty of ATS forms are
-  inside an iframe.
-- **Review one field at a time.** Switch on `Ask per field` in the panel and it stops
-  at every field: `Y` fills, `N` leaves it to you, `A` fills the rest, `Esc` stops. The
-  summary then lists what it did, with **Undo what FillDesk typed** to put the form back.
-- **A cover letter for the page you are on.** `Cover letter` drafts one from that
-  posting in the panel, or from the Jobs tab. It lands as a draft on the job record —
-  never in the autofill path — and the packet still has to be read and approved.
-- **Compliance claims are stripped out of drafts.** During testing a model read a home
-  town and a language and wrote "I am authorized to work in the United States without
-  sponsorship". Every drafted field — resume, letter, answers — is now scanned
-  sentence by sentence, any such statement is replaced with `[NEEDS INPUT]`, and the
-  dashboard shows you exactly what was removed and why. Those statements are yours.
-- **Imports, not re-typing.** `tools/import_skills.py` for a skills list, and
-  `tools/import_linkedin.py` for your own **LinkedIn data export** (Skills, positions,
-  education, About). FillDesk never logs into LinkedIn, or anything else, for you.
-- **Dates you pick, not type.** Profile start/end years and schooling get a small
-  calendar; so does each date field in the ask-per-field review card. It picks
-  month+year, or a bare year, or a full date — the shape the field asked for — and it
-  will never invent a day for a job you remember as `2021-06`.
-- **Coverage you can measure.** Every run logs fields filled / unrecognised /
-  refused per host into `data/events.jsonl`, and the dashboard shows it. If a site
-  keeps producing unrecognised fields, that is the real coverage answer.
-- **Local-first.** Your résumé, address, history and token live in `./data`.
-  Delete the folder and this tool has nothing.
+- **One profile, every application.** Identity, address, links, work history (including company phone & references), education, skills, and your own reusable answers, stored locally in `./data/`.
+- **1-Click Tailor & Fill.** Scrapes the job posting on screen, tailors your resume and cover letter, computes honest **ATS keyword coverage**, and fills the application form — or use **Profile Fill** to fill straight from your Master Profile.
+- **AI-First Full-Page Analyzer + Vision Verifier.** When an LLM is configured (including multimodal vision models), FillDesk evaluates the entire visible form together (preventing compound-prefix misclassifications like `Employer 1: Start Date`), verifies post-fill validation errors visually and via DOM, and self-corrects missed fields.
+- **Self-Learning Answer Memory.** Answers you type or edit manually on a form are normalized into your reusable Answer Bank (`boilerplate`) when you advance pages or save the job, so you do not answer the same screening question twice.
+- **Shadow DOM & Iframe-Aware.** Pierces open Shadow DOM web components (ADP, Salesforce LWC, Workday widgets) and coordinates across iframes while filtering out hidden cookie-consent banners.
+- **Honest keyword coverage.** Shows the percentage of posting terms covered by your resume plus top matched and missing keywords, instead of inventing a proprietary ATS score.
+- **Works with no API key.** Rule-based packets: template cover letter, your saved answers matched by intent, and skeletons where it would otherwise guess.
+- **Watchable autofill.** Fields highlight green (filled), amber (verify), red (you must answer). Multi-page forms get `Next page` — never `Submit`.
+- **Review one field at a time.** Switch on `Ask per field` in the panel and it stops at every field: `Y` fills, `N` leaves it to you, `A` fills the rest, `Esc` stops. **Undo what FillDesk typed** clears what it wrote.
+- **Compliance claims are stripped out of drafts.** Every drafted resume, cover letter, and answer is scanned sentence by sentence; unverified status/compliance claims are replaced with `[NEEDS INPUT]`, and the dashboard shows you what was removed and why.
+- **Imports, not re-typing.** `tools/import_skills.py` for a skills list, `tools/import_linkedin.py` for your own **LinkedIn data export**, and `POST /api/profile/resume` for PDF/DOCX resume ingestion.
+- **Local-first.** Your resume, address, work history, and API token live only in `./data/` (gitignored). Delete that folder and this tool has nothing.
 
 ---
 
@@ -114,15 +89,39 @@ A rewrite always lands as *unverified*, which means the extension cannot type it
 you read it and tick the box again. On the profile tab, the rewrite is only placed in
 the box: saving stays your decision.
 
-## Install
+## Installation & Setup
 
-Requirements: Python 3.10+ and Chrome (or any Chromium browser). No pip packages,
-no build step. Node is optional, only for `node --test` and `tools/simulate.mjs`.
+**Requirements:**
+- **Python 3.10+** (standard library only — zero `pip install` dependencies)
+- **Google Chrome** or any Chromium-based browser (Brave, Edge, Arc)
+- *Optional:* `poppler-utils` (`pdftotext`) for cleaner PDF resume parsing; Node.js 18+ only if you want to run JavaScript tests
 
-1. `./run.sh --open` → dashboard on <http://127.0.0.1:8756>
-2. `chrome://extensions` → **Developer mode** → **Load unpacked** → pick `extension/`
-3. Extension popup → paste the token printed by the server → **Save connection**
-4. Full walkthrough: **[QUICKSTART.md](QUICKSTART.md)**
+### 1. Clone and start the local server
+Copy the repository URL from the green **Code** button on GitHub (or download the ZIP), then run:
+```bash
+git clone <repository-url>
+cd FillDesk
+./run.sh --open
+```
+This starts the local backend on **`http://127.0.0.1:8756`**, opens the dashboard in your browser, and prints your local **extension token** in the terminal (also viewable in Dashboard → **Settings**). Keep that terminal running while applying (or install it as a user service).
+
+### 2. Install the Chrome extension
+1. Open `chrome://extensions` in your browser.
+2. Enable **Developer mode** (toggle in the top-right corner).
+3. Click **Load unpacked** and select the `extension/` folder inside `FillDesk/`.
+4. Click the **FillDesk** toolbar icon → paste the **token** from step 1 → click **Save connection**.
+5. *(Tip)* Whenever you update the repo and click Reload (↺) on `chrome://extensions`, refresh any already-open job tabs (`F5`) so the updated content script attaches.
+
+### 3. Add your profile & optional AI model
+1. Open the dashboard (`http://127.0.0.1:8756`) → **Profile**:
+   - Upload your PDF/DOCX resume (or paste Markdown) to populate your experience, skills, and education, then review every field and add your full street address and optional references.
+   - Add answers to common questions under **Your reusable answers** (FillDesk also learns new answers automatically as you fill forms).
+2. *(Optional, recommended)* Go to **Settings → Writing model** and pick your provider:
+   - **OpenAI / OpenAI-compatible** (OpenAI, OpenRouter, vLLM, LM Studio, Groq, etc. — vision-capable models unlock screenshot-assisted form analysis & post-fill verification)
+   - **Anthropic**, **Gemini**, or local **Ollama** (`llama3.1`, etc.)
+   - Click **Test model** → **Save settings**. Without a key, FillDesk runs 100% offline in rule-based mode.
+
+Full step-by-step walkthrough: **[QUICKSTART.md](QUICKSTART.md)**
 
 ## Try it on your own resume first
 
@@ -146,16 +145,24 @@ PDF reading uses `pdftotext` when poppler is installed and falls back to a
 built-in reader. Either way, if a PDF has no usable text layer (a scan, or
 subsetted CID fonts) it says so instead of pasting garbage into your profile.
 
-## Daily loop
+## How to use it (Daily loop)
+
+On any job posting or application portal, the floating **FillDesk** panel mounts automatically (or click the toolbar icon → **Open panel on this page**):
+
+- **Tailor & Fill**: Scrapes the job posting + live form questions, tailors your resume and cover letter, displays your **ATS keyword coverage %**, runs the AI full-page analyzer, types approved fields, attaches resume/cover letter documents, and verifies empty/error fields.
+- **Profile Fill**: Fills directly from your Master Profile without re-tailoring the resume.
+- **Preview**: Highlights planned fields (`green` = fill, `amber` = verify, `red` = blocked/manual) before typing anything.
+- **Save job**: Saves the listing so you can review/edit the full packet in the dashboard (`http://127.0.0.1:8756`) before approving.
+- **Ask per field**: Prompts `Y` (fill), `N` (skip), `A` (fill rest), `Esc` (stop) on every field.
+- **Next page**: Advances multi-page forms (never clicks Submit). Also captures any manual edits you typed into your reusable Answer Bank.
 
 ```
-browse a listing → Save this job → Build packet → read + edit → Approve
-     → open the real application → Fill application → read the page
-     → answer the red fields yourself → you press Submit
+browse a listing → Tailor & Fill (or Save job → Build packet → Approve → Profile Fill)
+     → review highlighted fields → answer any red/compliance fields yourself
+     → you press Submit
 ```
 
-Keys: `Ctrl+Shift+F` fill, `Ctrl+Shift+S` save job (both changeable at
-`chrome://extensions/shortcuts`).
+Shortcuts: `Ctrl+Shift+F` fill, `Ctrl+Shift+S` save job (customizable at `chrome://extensions/shortcuts`).
 
 ## Layout
 
@@ -221,17 +228,13 @@ Everything is JSON in `./data`. Loopback-only by default; the extension must sen
 `x-filldesk-token` (copied from Settings) so a random web page cannot read your
 profile off `127.0.0.1:8756`.
 
-Main endpoints: `GET/PUT /api/profile`, `POST /api/profile/resume`, `GET|POST
-/api/jobs`, `POST /api/jobs/capture`, `POST /api/packets`,
-`PUT /api/packets/<id>`, `POST /api/packets/<id>/approve`,
-`GET /api/packets/<id>/file?fmt=docx|html|txt`, `GET /api/packets/<id>/ats`,
-`GET /api/autofill/snapshot` (423 until approved), `POST /api/events`,
-`GET/PUT /api/settings`, `GET /api/status`.
+Main endpoints: `GET/PUT /api/profile`, `POST /api/profile/resume`, `GET|POST /api/jobs`, `POST /api/jobs/capture`, `POST /api/packets`, `PUT /api/packets/<id>`, `POST /api/packets/<id>/approve`, `GET /api/packets/<id>/file?fmt=docx|html|txt`, `GET /api/packets/<id>/ats`, `POST /api/autofill/prepare_and_fill`, `POST /api/autofill/analyze_page`, `POST /api/autofill/verify_page`, `POST /api/autofill/learn_answers`, `POST /api/autofill/map_fields`, `GET /api/autofill/snapshot` (423 until approved), `POST /api/events`, `GET/PUT /api/settings`, `GET /api/status`.
 
 ## Verify
 
 ```bash
-./tests.sh                 # 90 checks, no browser needed
+./tests.sh                 # full Python + Node test suite (no browser needed)
+pytest                     # all Python API, extension, resume, and PII-history tests
 node tools/simulate.mjs    # what would be filled, uploaded, refused on preview.html
 python3 tools/dry_run.py --resume your_resume.pdf   # the whole pipeline, on your real resume
 ```
@@ -307,16 +310,12 @@ your local profile so personal data cannot ride along when you publish.
 The one place your text leaves the machine is the model endpoint **you** configure —
 your provider's privacy terms apply there, and no key works without you typing it.
 
-## License and terms
+## License, Support & Issues
 
-FillDesk is **proprietary**, not open source: `LICENSE.md` grants one person a
-perpetual license to use it, and `TERMS.md` covers the sale — one-time price,
-**non-refundable**, a 30-day limited warranty on top of an otherwise "as is" tool,
-support through public GitHub Issues, and this sentence, which is the whole product
-in one line:
+FillDesk is **free and open-source** under the **MIT License** — see [LICENSE.md](LICENSE.md) and [TERMS.md](TERMS.md).
 
 > **You are responsible for every answer, document, and application submission made
 > using FillDesk, and you should review each one before you press Submit.**
 
-Both files are plain language and short. The bracketed lines in `TERMS.md` (legal
-name, issue tracker URL, governing law, contact) need filling in before a sale.
+Found a bug, an unrecognised field on a job portal, or want to suggest a feature?
+Open a ticket in the **Issues** tab at the top of this GitHub repository *(please do not paste your real name, address, phone, resume, or API keys in public issues)*.

@@ -4,17 +4,20 @@ Do this once, then use the daily loop at the bottom.
 
 ---
 
-## 1. Start the local server
+## 1. Clone and start the local server
+
+Copy the URL from the green **Code** button on GitHub (or unpack the ZIP), then run:
 
 ```bash
-cd ~/projects/Job-Application-Filler     # or wherever you unpacked it
+git clone <repository-url>
+cd FillDesk
 ./run.sh --open
 ```
 
 You should see:
 
 ```
-  FillDesk 0.1.0  --  dashboard http://127.0.0.1:8756
+  FillDesk 0.2.0  --  dashboard http://127.0.0.1:8756
   extension token: <something>
   llm: none (no key: rule-based packets)
 ```
@@ -91,14 +94,14 @@ python3 tools/seed_demo.py      # demo profile + two saved jobs
 4. Click the FillDesk icon → paste the **token** printed in step 1 → **Save connection**
 5. Pin the icon
 
-## 4b. Two buttons worth knowing
+## 4b. Panel buttons worth knowing
 
-- **`Cover letter`** — writes a letter for the posting on screen (needs the job saved
-  first). It appears as a draft with Copy and "Review in dashboard". A draft is not an
-  answer: nothing is typed or uploaded until you build a packet, read it, approve it.
-- **`Ask per field`** — the careful mode. It stops at each field and waits: `Y` fills,
-  `N` leaves it to you, `A` fills the rest, `Esc` stops. After a run, **Undo what
-  FillDesk typed** clears what it wrote.
+- **`Tailor & Fill`** — scrapes the job posting and visible form questions on screen, tailors your resume and cover letter, shows your **ATS keyword coverage %**, runs the AI full-page analyzer, types fields, attaches documents, and runs a post-fill verification pass.
+- **`Profile Fill`** — fills directly from your Master Profile without building a tailored packet.
+- **`Preview`** — highlights what FillDesk plans to fill (`green`), flag for review (`amber`), or refuse (`red`) before typing anything.
+- **`Save job`** — saves the listing so you can edit and approve the packet in the dashboard (`http://127.0.0.1:8756`).
+- **`Ask per field`** — the careful mode. It stops at each field and waits: `Y` fills, `N` leaves it to you, `A` fills the rest, `Esc` stops. After a run, **Undo what FillDesk typed** clears what it wrote.
+- **`Next page`** — clicks Next/Continue on multi-page portals (never Submit) and automatically saves any manual answers you typed into your reusable Answer Bank.
 
 Date fields anywhere in the dashboard carry a **📅** button: month+year for a job,
 bare year for schooling, a full day for "earliest start". The same picker appears in
@@ -155,5 +158,4 @@ node tools/simulate.mjs
 ./tests.sh
 ```
 
-90 checks: the API, the packet builder, the compliance wall in **both** languages,
-manifest integrity, resume ingestion, and the field matcher's refusal behaviour.
+Runs the full Python + Node verification suite: API routes, packet builder, compliance wall in **both** languages, manifest integrity, resume ingestion, PII-history guard, and matcher behavior.
