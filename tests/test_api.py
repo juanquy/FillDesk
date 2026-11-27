@@ -1533,6 +1533,46 @@ class GeneratedProseIsScrubbed(unittest.TestCase):
         self.assertEqual(calls[0]["messages"][1]["images"], ["ZmFrZQ=="])
         self.assertNotIn("images", calls[1]["messages"][1])
 
+    def test_autofill_learn_answers_with_vision_screenshot_and_dedupe(self):
+        from unittest.mock import patch
+        orig_profile = store.load_profile()
+        try:
+            img = "data:image/jpeg;base64,ZmFrZQ=="
+            llm_return = {"learned": [
+                {"label": "Preferred work arrangement", "text": "Hybrid 3 days per week", "employer_specific": False},
+                {"label": "Disability status", "text": "No", "employer_specific": False},
+                {"label": "First Name", "text": "Alex", "employer_specific": False},
+            ]}
+            with patch("server.llm.status", return_value={"usable": True, "model": "mock-vision"}), \
+                 patch("server.llm.complete", return_value=llm_return) as mock_complete:
+                code, data = call("POST", "/api/autofill/learn_answers", {
+                    "company": "AcmeSec",
+                    "title": "Security Engineer Application",
+                    "screenshot": img,
+                    "entries": [{"label": "", "value": "Hybrid 3 days per week"}],
+                })
+                self.assertEqual(code, 200)
+                self.assertTrue(data.get("vision"))
+                self.assertEqual(data.get("learned"), 1)
+                self.assertEqual(mock_complete.call_args.kwargs.get("image_data_url"), img)
+
+                # Calling again with identical content deduplicates instead of double-counting
+                code2, data2 = call("POST", "/api/autofill/learn_answers", {
+                    "company": "AcmeSec",
+                    "screenshot": img,
+                    "entries": [{"label": "", "value": "Hybrid 3 days per week"}],
+                })
+                self.assertEqual(code2, 200)
+                self.assertEqual(data2.get("learned"), 0)
+
+            prof = store.load_profile()
+            labels = [b["label"] for b in prof.get("boilerplate", [])]
+            self.assertIn("Preferred work arrangement", labels)
+            self.assertFalse(any("disability" in l.lower() for l in labels))
+            self.assertFalse(any("first name" in l.lower() for l in labels))
+        finally:
+            store.save_profile(orig_profile)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

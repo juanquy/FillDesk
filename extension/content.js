@@ -1600,32 +1600,102 @@
     return clean(el.value || '');
   }
 
-  async function captureManualAnswers() {
-    if (!state.token || !Array.isArray(state.plan) || !state.plan.length) return;
+  const learnedSignatures = new Set();
+  let learnInFlight = false;
+
+  function collectManualEntries(allowShortLabels = false) {
+    const planByEl = new Map();
+    for (const item of (state.plan || [])) {
+      if (item && item.desc && item.desc.el) planByEl.set(item.desc.el, item);
+    }
     const entries = [];
-    for (const item of state.plan) {
-      const { desc, decision } = item || {};
-      if (!desc || !desc.el || !desc.el.isConnected) continue;
+    const seenEls = new Set();
+    for (const entry of fieldElements()) {
+      const el = entry.el;
+      if (!el || !el.isConnected || seenEls.has(el)) continue;
+      seenEls.add(el);
+      const planned = planByEl.get(el);
+      const desc = planned ? planned.desc : describe(entry);
+      const decision = planned ? planned.decision : null;
       if (desc.type === 'password' || desc.type === 'file' || desc.tag === 'file') continue;
       if (!desc.visible || (decision && decision.action === 'block')) continue;
       const val = liveFieldValue(desc);
       if (!val) continue;
-      const label = clean(desc.groupLabel || desc.label || desc.legend || '');
-      if (!label || label.length < 4) continue;
-      const wasSkipped = !decision || decision.action === 'skip';
+      const label = clean(desc.groupLabel || desc.label || desc.legend || desc.placeholder || '');
+      if (!allowShortLabels && (!label || label.length < 4)) continue;
+      const wasUnplanned = !decision;
+      const wasSkipped = decision && decision.action === 'skip';
       const wasEdited = decision && decision.action === 'fill' && clean(decision.value) !== val;
-      if (wasSkipped || wasEdited) {
-        entries.push({ label, value: val });
+      if (wasUnplanned || wasSkipped || wasEdited) {
+        entries.push({
+          label,
+          value: val,
+          section: desc.section || '',
+          placeholder: desc.placeholder || '',
+        });
       }
     }
-    if (!entries.length) return;
-    const company = (state.snapshot && state.snapshot.job && state.snapshot.job.company) || '';
+    return entries;
+  }
+
+  async function captureManualAnswers(opts = {}) {
+    const manual = !!(opts && opts.manual);
+    const useVision = opts && opts.useVision !== undefined ? !!opts.useVision : true;
+    if (!state.token || learnInFlight) return 0;
+    learnInFlight = true;
     try {
-      const res = await api('/api/autofill/learn_answers', { method: 'POST', body: { entries, company } });
-      if (res && res.learned > 0) {
-        ui.line({ kind: 'ok', text: `learned ${res.learned} new answer(s) into your Answer Bank` });
+      let entries = collectManualEntries(useVision);
+      if (IS_TOP) {
+        try {
+          const frameRes = await send({ type: 'broadcast-external', msg: { type: 'extract-filled', allowShortLabels: useVision } });
+          if (frameRes && Array.isArray(frameRes.results)) {
+            for (const fr of frameRes.results) {
+              if (fr && Array.isArray(fr.entries)) entries = entries.concat(fr.entries);
+            }
+          }
+        } catch (e) { /* child frame extraction is optional */ }
       }
-    } catch (e) { /* non-blocking learning pass */ }
+
+      const fresh = manual
+        ? entries
+        : entries.filter((e) => !learnedSignatures.has(`${e.label}\u0000${e.value}`));
+
+      if (!fresh.length && !manual) return 0;
+
+      if (manual) ui.line({ kind: 'ok', text: 'learning answers from this page…' });
+      const screenshot = (IS_TOP && useVision) ? await optionalScreenshot() : null;
+      if (!fresh.length && !screenshot) {
+        if (manual) ui.line({ kind: 'warn', text: 'no new manual or edited answers found on this page' });
+        return 0;
+      }
+
+      const company = (state.snapshot && state.snapshot.job && state.snapshot.job.company) || subdomainCompany(location.hostname) || '';
+      const res = await api('/api/autofill/learn_answers', {
+        method: 'POST',
+        body: {
+          entries: fresh.slice(0, 35),
+          company,
+          title: document.title || '',
+          screenshot,
+        },
+      });
+      for (const e of fresh) learnedSignatures.add(`${e.label}\u0000${e.value}`);
+      if (res && res.learned > 0) {
+        const previewLabels = (res.items || []).slice(0, 3).map((i) => clip(i.label || '', 32)).filter(Boolean).join(', ');
+        const tag = res.vision ? ' (with Vision)' : '';
+        ui.line({ kind: 'ok', text: `learned ${res.learned} answer(s)${tag} into your Answer Bank${previewLabels ? ': ' + previewLabels : ''}` });
+        return res.learned;
+      }
+      if (manual) {
+        ui.line({ kind: 'warn', text: 'no new reusable answers to save (already saved, contact-only, or compliance-protected)' });
+      }
+      return 0;
+    } catch (e) {
+      if (manual) ui.line({ kind: 'bad', text: 'learn failed: ' + (e && e.message || e) });
+      return 0;
+    } finally {
+      learnInFlight = false;
+    }
   }
 
   function stepNext() {
@@ -1988,6 +2058,7 @@
             <button class="btn" id="fd-quick" title="1-click: fast autofill from profile">Profile Fill</button>
             <button class="btn" id="fd-scan">Preview</button>
             <button class="btn" id="fd-save">Save job</button>
+            <button class="btn" id="fd-learn" title="Learn new questions &amp; your answers on this page into your Answer Bank (uses Vision when enabled)">Learn</button>
             <button class="btn" id="fd-next">Next page</button>
             <button class="btn" id="fd-packet">View packet</button>
             <button class="btn" id="fd-cover" style="display:none">Cover letter</button>
@@ -2160,6 +2231,7 @@
       $('fd-quick').onclick = () => quickFillProfile();
       $('fd-scan').onclick = () => preview();
       $('fd-save').onclick = () => saveJob();
+      $('fd-learn').onclick = () => captureManualAnswers({ manual: true, useVision: true });
       $('fd-next').onclick = () => stepNext();
       $('fd-settings').onclick = () => chrome.runtime.sendMessage({ type: 'open-popup' });
       if ($('fd-cover')) $('fd-cover').onclick = () => draftCover();
@@ -2484,11 +2556,16 @@
     window.addEventListener('popstate', () => { lastHref = location.href; handleNavigation(); });
     window.addEventListener('hashchange', () => { lastHref = location.href; handleNavigation(); });
     document.addEventListener('click', (e) => {
-      if (e.target && e.target.closest && e.target.closest('a, button, [role="button"], [role="link"], [role="tab"]')) {
+      const btn = e.target && e.target.closest && e.target.closest('a, button, [role="button"], [role="link"], [role="tab"], input[type="submit"], input[type="button"]');
+      if (btn && !closestDeep(btn, '[data-filldesk-panel]')) {
+        const label = clean(btn.textContent || btn.value || btn.getAttribute('aria-label') || '');
+        if (IS_TOP && looksLikeApplication() && /\b(submit|apply|send|next|continue|save\s*&\s*continue|review|finish|complete)\b/i.test(label)) {
+          captureManualAnswers({ manual: false, useVision: true }).catch(() => {});
+        }
         setTimeout(checkNavigation, 250);
         setTimeout(checkNavigation, 800);
       }
-    }, { passive: true });
+    }, { capture: true, passive: true });
   }
 
   chrome.storage.onChanged.addListener(() => { loadConfig().then(() => { state.snapshot = null; }); });
@@ -2548,6 +2625,7 @@
             break;
           }
           case 'extract-context': respond({ ok: true, questions: extractQuestionsFromForm(), text: mainText().slice(0, 12000) }); break;
+          case 'extract-filled': respond({ ok: true, entries: collectManualEntries(!!msg.allowShortLabels) }); break;
           case 'next': stepNext(); respond({ ok: true }); break;
           case 'status': respond({ ok: true, host: location.hostname, hasSnapshot: !!state.snapshot, fields: fieldElements().length, appLike: looksLikeApplication(), mounted: ui.isMounted(), visible: ui.isVisible(), dismissed: isDismissed() }); break;
           default: respond({ ok: false, error: 'unknown message' });

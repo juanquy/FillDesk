@@ -1363,11 +1363,13 @@ def map_unrecognised_fields(fields: list[dict], profile: dict, job: dict | None 
 
 
 LEARN_ANSWERS_SYSTEM = """You normalize manually entered job application answers into a candidate's reusable Answer Bank.
-Given Q&A pairs typed by the candidate on a form:
-1. Ignore personal identity/contact/address/link fields or protected-class/compliance/legal attestations.
-2. Clean each remaining question label into a concise, reusable prompt (preserving intent).
-3. Keep the candidate's answer faithful in facts — do not invent new details.
-4. Set `employer_specific` to true ONLY if the answer refers specifically to applying to this company (e.g. "Why Acme?").
+You receive DOM-extracted Q&A entries typed or selected by the candidate on a form, and optionally a screenshot of the filled page.
+Rules:
+1. Ignore personal identity/contact/address/link fields, passwords, file uploads, or protected-class/compliance/legal attestations (race, ethnicity, gender, veteran, disability, age/DOB, criminal history, citizenship/work-authorization/sponsorship, legal certifications).
+2. If a screenshot is provided, use it to resolve the exact visual question text for any entry whose DOM label is empty, truncated, or vague (e.g. custom widgets or multi-part grids), and also extract any clearly visible non-sensitive Q&A pairs the candidate filled on screen that were missed in `entries`.
+3. Clean each remaining question label into a concise, reusable prompt (preserving intent).
+4. Keep the candidate's answer faithful in facts — do not invent new details.
+5. Set `employer_specific` to true ONLY if the answer refers specifically to applying to this company (e.g. "Why Acme?").
 Return ONLY valid JSON:
 {"learned": [{"label": string, "text": string, "employer_specific": boolean}]}"""
 
@@ -1379,38 +1381,58 @@ _STANDARD_CONTACT_RX = re.compile(
 )
 
 
-def learn_user_answers(entries: list[dict], profile: dict, company: str = "") -> dict[str, Any]:
-    """Capture user-entered/edited form answers into reusable profile boilerplate & facts."""
+def learn_user_answers(
+    entries: list[dict],
+    profile: dict,
+    company: str = "",
+    image_data_url: str | None = None,
+    page_title: str = "",
+) -> dict[str, Any]:
+    """Capture user-entered/edited form answers (with optional Vision screenshot) into reusable profile boilerplate."""
     if not isinstance(entries, list):
-        return {"learned": 0, "items": []}
+        entries = []
 
+    has_vision = bool(image_data_url and llm.status().get("usable"))
     clean_entries: list[dict[str, str]] = []
-    for raw in entries[:30]:
+    for raw in entries[:35]:
         if not isinstance(raw, dict):
             continue
         label = re.sub(r"\s+", " ", str(raw.get("label") or "").strip()).rstrip("* ").strip()
         val = str(raw.get("value") or "").strip()
-        if not label or not val or len(val) < 1 or len(val) > 1500:
+        if not val or len(val) < 1 or len(val) > 1500:
+            continue
+        if not label and not has_vision:
             continue
         if NEEDS_INPUT_MARK in val.lower():
             continue
-        if sensitive.blocked_reason(label):
+        if label and sensitive.blocked_reason(label):
             continue
-        if _STANDARD_CONTACT_RX.match(label.lower()):
+        if label and _STANDARD_CONTACT_RX.match(label.lower()):
             continue
-        clean_entries.append({"label": label[:240], "value": val[:1000]})
+        entry_item: dict[str, str] = {"label": label[:240], "value": val[:1000]}
+        if raw.get("section"):
+            entry_item["section"] = str(raw["section"])[:120]
+        if raw.get("placeholder"):
+            entry_item["placeholder"] = str(raw["placeholder"])[:120]
+        clean_entries.append(entry_item)
 
-    if not clean_entries:
-        return {"learned": 0, "items": []}
+    if not clean_entries and not has_vision:
+        return {"learned": 0, "items": [], "vision": False}
 
     candidates: list[dict[str, Any]] = []
+    used_vision = False
     if llm.status().get("usable"):
         try:
+            payload: dict[str, Any] = {"company": company, "entries": clean_entries}
+            if page_title:
+                payload["page_title"] = page_title[:160]
             resp = llm.complete(
                 LEARN_ANSWERS_SYSTEM,
-                json.dumps({"company": company, "entries": clean_entries}, ensure_ascii=False),
+                json.dumps(payload, ensure_ascii=False),
                 expect_json=True,
+                image_data_url=image_data_url,
             )
+            used_vision = bool(image_data_url)
             raw_list = resp.get("learned") if isinstance(resp, dict) else []
             if isinstance(raw_list, list):
                 for item in raw_list:
@@ -1418,7 +1440,7 @@ def learn_user_answers(entries: list[dict], profile: dict, company: str = "") ->
                         continue
                     lbl = str(item.get("label") or "").strip()
                     txt = str(item.get("text") or "").strip()
-                    if not lbl or not txt or sensitive.blocked_reason(lbl):
+                    if not lbl or not txt or sensitive.blocked_reason(lbl) or _STANDARD_CONTACT_RX.match(lbl.lower()):
                         continue
                     emp_spec = bool(item.get("employer_specific")) or config.employer_specific(lbl)
                     candidates.append({"label": lbl[:120], "text": txt[:1000], "employer_specific": emp_spec})
@@ -1437,7 +1459,7 @@ def learn_user_answers(entries: list[dict], profile: dict, company: str = "") ->
             })
 
     if not candidates:
-        return {"learned": 0, "items": []}
+        return {"learned": 0, "items": [], "vision": used_vision}
 
     boilerplate = list(profile.get("boilerplate") or [])
     learned_items: list[dict[str, str]] = []
@@ -1446,7 +1468,7 @@ def learn_user_answers(entries: list[dict], profile: dict, company: str = "") ->
     for c in candidates:
         lbl = c["label"]
         txt = c["text"]
-        if sensitive.blocked_reason(lbl) or NEEDS_INPUT_MARK in txt.lower():
+        if sensitive.blocked_reason(lbl) or _STANDARD_CONTACT_RX.match(lbl.lower()) or NEEDS_INPUT_MARK in txt.lower():
             continue
         if c.get("employer_specific") and comp_clean and not config.scoped_company(lbl):
             lbl = f"{lbl} \u2014 {comp_clean}"
@@ -1461,6 +1483,8 @@ def learn_user_answers(entries: list[dict], profile: dict, company: str = "") ->
 
         existing = next((b for b in boilerplate if isinstance(b, dict) and str(b.get("label") or "").strip().lower() == lower_lbl), None)
         if existing:
+            if str(existing.get("text") or "").strip() == txt.strip():
+                continue
             existing["text"] = txt
             learned_items.append({"id": existing.get("id", ""), "label": lbl, "text": txt})
         else:
@@ -1468,9 +1492,10 @@ def learn_user_answers(entries: list[dict], profile: dict, company: str = "") ->
             boilerplate.append(entry_obj)
             learned_items.append(entry_obj)
 
-    profile["boilerplate"] = boilerplate
-    store.save_profile(profile)
-    return {"learned": len(learned_items), "items": learned_items}
+    if learned_items:
+        profile["boilerplate"] = boilerplate
+        store.save_profile(profile)
+    return {"learned": len(learned_items), "items": learned_items, "vision": used_vision}
 
 
 VERIFY_PAGE_SYSTEM = """You are FillDesk's post-fill visual and DOM verification agent.

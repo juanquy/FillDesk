@@ -716,12 +716,19 @@ def r_autofill_verify_page(api: Api):
 
 @route("POST", "/api/autofill/learn_answers")
 def r_autofill_learn_answers(api: Api):
-    """Capture manually filled/edited answers into reusable profile boilerplate."""
+    """Capture manually filled/edited answers (with optional Vision screenshot) into reusable profile boilerplate."""
     body = api.json() or {}
     entries = body.get("entries") or []
     company = str(body.get("company") or "").strip()
+    page_title = str(body.get("title") or "").strip()
     profile = store.load_profile()
-    res = packet_mod.learn_user_answers(entries, profile, company=company)
+    res = packet_mod.learn_user_answers(
+        entries,
+        profile,
+        company=company,
+        image_data_url=_extract_screenshot(body),
+        page_title=page_title,
+    )
     return ok(res)
 
 
