@@ -51,18 +51,40 @@ async function fileCall({ server, token, path }) {
   }
 }
 
+async function sendToAllFrames(tabId, msg, skipTop = false) {
+  let frames = null;
+  if (chrome.webNavigation && chrome.webNavigation.getAllFrames) {
+    try {
+      frames = await chrome.webNavigation.getAllFrames({ tabId });
+    } catch (e) { frames = null; }
+  }
+  if (Array.isArray(frames) && frames.length) {
+    const targets = skipTop ? frames.filter((f) => f.frameId !== 0) : frames;
+    if (!targets.length) return { ok: true, results: [] };
+    const settled = await Promise.allSettled(
+      targets.map((f) => chrome.tabs.sendMessage(tabId, msg, { frameId: f.frameId }))
+    );
+    const results = settled.filter((s) => s.status === 'fulfilled' && s.value != null).map((s) => s.value);
+    if (results.length) return { ok: true, results };
+    const firstErr = settled.find((s) => s.status === 'rejected');
+    if (skipTop) return { ok: true, results: [] };
+    return { ok: false, error: `${(firstErr && firstErr.reason && firstErr.reason.message) || 'no frame responded'} — reload the page after installing the extension` };
+  }
+  try {
+    const res = await chrome.tabs.sendMessage(tabId, msg);
+    return { ok: true, results: Array.isArray(res) ? res : [res] };
+  } catch (e) {
+    return { ok: false, error: `${e.message} — reload the page after installing the extension` };
+  }
+}
+
 async function broadcast(msg, tabId) {
   if (tabId == null) {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
     if (tab) tabId = tab.id;
   }
   if (tabId == null) return { ok: false, error: 'no active tab' };
-  try {
-    const results = await chrome.tabs.sendMessage(tabId, msg, { allFrames: true });
-    return { ok: true, results: Array.isArray(results) ? results : [results] };
-  } catch (e) {
-    return { ok: false, error: `${e.message} — reload the page after installing the extension` };
-  }
+  return sendToAllFrames(tabId, msg, false);
 }
 
 chrome.runtime.onMessage.addListener((msg, sender, respond) => {
@@ -72,13 +94,10 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
       case 'file': respond(await fileCall(msg)); break;
       case 'broadcast': respond(await broadcast(msg.msg, sender.tab && sender.tab.id)); break;
       case 'broadcast-external': {
-        // popup → every frame except the top one, which already ran its own pass
-        const tabId = msg.tabId != null ? msg.tabId : (await chrome.tabs.query({ active: true, currentWindow: true }))[0]?.id;
+        // top frame → every child frame in this tab (iframe-hosted ATS forms)
+        const tabId = msg.tabId != null ? msg.tabId : (sender.tab && sender.tab.id) ?? (await chrome.tabs.query({ active: true, currentWindow: true }))[0]?.id;
         if (tabId == null) return respond({ ok: false, error: 'no active tab' });
-        try {
-          const results = await chrome.tabs.sendMessage(tabId, { ...msg.msg, external: true }, { allFrames: true });
-          respond({ ok: true, results: Array.isArray(results) ? results : [results] });
-        } catch (e) { respond({ ok: false, error: String(e.message) }); }
+        respond(await sendToAllFrames(tabId, { ...msg.msg, external: true }, true));
         break;
       }
       case 'open-popup': {

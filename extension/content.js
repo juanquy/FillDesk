@@ -482,7 +482,7 @@
   }
 
   function fieldElements() {
-    const nodes = queryAllDeep('input, textarea, select, [contenteditable="true"], [role="combobox"], [role="textbox"], button[aria-haspopup="listbox"], button[aria-haspopup="dialog"], button[data-automation-id*="prompt" i], button[data-automation-id*="select" i]');
+    const nodes = queryAllDeep('input, textarea, select, [contenteditable="true"], [role="combobox"], [role="textbox"], [role="checkbox"], [role="switch"], button[aria-haspopup="listbox"], button[aria-haspopup="dialog"], button[data-automation-id*="prompt" i], button[data-automation-id*="select" i]');
     const out = [];
     const seenRadioGroups = new Set();
     const handledContainers = new Set();
@@ -491,10 +491,22 @@
     const segmentedContainers = queryAllDeep('.ashby-application-form-input-yesno, [class*="input-yesno"], [data-qa*="yesno"]');
     for (const container of segmentedContainers) {
       if (closestDeep(container, '[data-filldesk-panel]') || closestDeep(container, 'nav') || isCookieConsentNode(container)) continue;
-      const buttons = Array.from(container.querySelectorAll('button[data-option], button')).filter(isVisible);
+      const buttons = queryAllDeep('button[data-option], button', container).filter(isVisible);
       if (buttons.length >= 2) {
         handledContainers.add(container);
         out.push({ el: buttons[0], kind: 'radio', group: buttons, isCustomRadio: true, container });
+      }
+    }
+
+    // 2. Detect custom ARIA radiogroups (div/span/button [role="radio"] without native radio inputs)
+    const ariaRadioGroups = queryAllDeep('[role="radiogroup"]');
+    for (const rg of ariaRadioGroups) {
+      if (handledContainers.has(rg) || closestDeep(rg, '[data-filldesk-panel]') || closestDeep(rg, 'nav') || isCookieConsentNode(rg)) continue;
+      if (queryAllDeep('input[type="radio"]', rg).length > 0) continue;
+      const radios = queryAllDeep('[role="radio"]', rg).filter(isVisible);
+      if (radios.length >= 2) {
+        handledContainers.add(rg);
+        out.push({ el: radios[0], kind: 'radio', group: radios, isCustomRadio: true, container: rg });
       }
     }
 
@@ -506,8 +518,14 @@
       }
       if (inHandled) continue;
 
+      const role = (el.getAttribute('role') || '').toLowerCase();
       const type = (el.type || el.tagName.toLowerCase()).toLowerCase();
-      const isCombobox = el.getAttribute('role') === 'combobox' ||
+      if ((role === 'checkbox' || role === 'switch') && el.tagName !== 'INPUT') {
+        if (queryAllDeep('input[type="checkbox"]', el).length > 0) continue;
+        out.push({ el, kind: 'checkbox' });
+        continue;
+      }
+      const isCombobox = role === 'combobox' ||
         el.getAttribute('aria-haspopup') === 'listbox' ||
         el.getAttribute('aria-haspopup') === 'dialog' ||
         el.getAttribute('data-automation-id') === 'promptOption' ||
@@ -567,10 +585,15 @@
 
   function checkboxOptionLabel(el) {
     if (!el) return '';
-    const l = el.id ? document.querySelector(`label[for="${CSS.escape(el.id)}"]`) : null;
+    const root = (el.getRootNode && el.getRootNode()) || document;
+    const l = el.id && root.querySelector ? root.querySelector(`label[for="${CSS.escape(el.id)}"]`) : null;
     if (l) return textOf(l);
-    const wrap = el.closest('label');
+    const wrap = closestDeep(el, 'label');
     if (wrap) return clean(wrap.textContent.replace(el.value || '', ''));
+    if (el.tagName !== 'INPUT') {
+      const own = clean(el.textContent) || el.getAttribute('aria-label') || '';
+      if (own) return own;
+    }
     let sib = el.nextElementSibling;
     for (let hops = 0; sib && hops < 3; hops++, sib = sib.nextElementSibling) {
       const t = textOf(sib);
@@ -586,12 +609,14 @@
 
   function customComboboxOptions(el) {
     const controls = el.getAttribute('aria-controls') || el.getAttribute('aria-owns');
-    let listbox = controls ? document.getElementById(controls) : null;
+    const root = (el.getRootNode && el.getRootNode()) || document;
+    let listbox = controls ? ((root.getElementById && root.getElementById(controls)) || document.getElementById(controls)) : null;
     if (!listbox) {
-      listbox = el.closest('[class*="select"], [class*="Select"], [class*="dropdown"], [class*="field"]')?.querySelector('[role="listbox"], [role="menu"]');
+      const near = closestDeep(el, '[class*="select" i], [class*="dropdown" i], [class*="field" i]');
+      listbox = near ? queryAllDeep('[role="listbox"], [role="menu"]', near)[0] : null;
     }
     if (!listbox) return [];
-    return Array.from(listbox.querySelectorAll('[role="option"], [role="menuitem"], li')).map((o) => ({
+    return queryAllDeep('[role="option"], [role="menuitem"], li', listbox).map((o) => ({
       label: clean(o.textContent) || o.getAttribute('data-value') || '',
       value: o.getAttribute('data-value') || clean(o.textContent) || '',
       selected: o.getAttribute('aria-selected') === 'true',
@@ -642,12 +667,13 @@
   }
 
   function radioLabel(radio) {
-    if (radio.tagName === 'BUTTON') {
-      return clean(radio.textContent) || radio.getAttribute('data-option') || '';
+    if (radio.tagName !== 'INPUT') {
+      return clean(radio.textContent) || radio.getAttribute('aria-label') || radio.getAttribute('data-option') || '';
     }
-    const l = radio.id ? document.querySelector(`label[for="${CSS.escape(radio.id)}"]`) : null;
+    const root = (radio.getRootNode && radio.getRootNode()) || document;
+    const l = radio.id && root.querySelector ? root.querySelector(`label[for="${CSS.escape(radio.id)}"]`) : null;
     if (l) return textOf(l);
-    const wrap = radio.closest('label');
+    const wrap = closestDeep(radio, 'label');
     if (wrap) return clean(wrap.textContent);
     let sib = radio.nextElementSibling;
     for (let hops = 0; sib && hops < 3; hops++, sib = sib.nextElementSibling) {
@@ -725,7 +751,7 @@
   }
 
   // ---------------------------------------------------------------- writing values
-  function setNativeValue(el, value) {
+  function setNativeValue(el, value, doBlur = true) {
     if (el.focus) el.focus({ preventScroll: true });
     const isInput = el.tagName === 'INPUT';
     const isTextarea = el.tagName === 'TEXTAREA';
@@ -756,8 +782,10 @@
     el.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
 
     // 4. Dispatch blur event and blur element so React forms (Rippling One-UI, Formik, React Hook Form) commit and validate
-    el.dispatchEvent(new FocusEvent('blur', { bubbles: true, composed: true }));
-    if (typeof el.blur === 'function') el.blur();
+    if (doBlur) {
+      el.dispatchEvent(new FocusEvent('blur', { bubbles: true, composed: true }));
+      if (typeof el.blur === 'function') el.blur();
+    }
   }
 
   function mark(el, cls) {
@@ -805,11 +833,12 @@
     if (!isComboboxExpanded) el.click();
 
     const controls = el.getAttribute('aria-controls') || el.getAttribute('aria-owns');
+    const root = (el.getRootNode && el.getRootNode()) || document;
     const optionSelector = '[role="option"], [role="menuitem"], [data-automation-id="menuItem"], [data-testid*="option"], [class*="option-item"], [class*="SelectOption"], li[data-value], li[role="option"]';
     const listboxSelector = '[role="listbox"], [role="menu"], [data-automation-id="select-menu"], [data-automation-id="promptList"], [class*="SelectMenu"], [class*="popover"]';
 
     const findOptions = () => {
-      let container = controls ? document.getElementById(controls) : null;
+      let container = controls ? ((root.getElementById && root.getElementById(controls)) || document.getElementById(controls)) : null;
       if (container && isVisible(container)) {
         const list = queryAllDeep(optionSelector, container).filter(isVisible);
         if (list.length) return list;
@@ -835,16 +864,39 @@
       if (optionEls.length) break;
     }
 
+    // Type-ahead / async searchable combobox (React-Select, Greenhouse, Ashby, Lever, Rippling)
+    let typedIntoSelf = false;
+    if (!optionEls.length && el.tagName === 'INPUT' && !el.readOnly && !el.disabled) {
+      setNativeValue(el, value, false);
+      typedIntoSelf = true;
+      for (let attempt = 0; attempt < 4; attempt++) {
+        await sleep(attempt === 0 ? 320 : 180);
+        optionEls = findOptions();
+        if (optionEls.length) break;
+      }
+    }
+
     if (!optionEls.length) {
-      const searchBox = queryAllDeep('[data-automation-id="searchBox"], [data-automation-id*="search" i], input[type="search"]').find(isVisible);
+      const searchBox = queryAllDeep('[data-automation-id="searchBox"], [data-automation-id*="search" i], input[type="search"]').find((s) => s !== el && isVisible(s));
       if (searchBox) {
-        setNativeValue(searchBox, value);
-        searchBox.dispatchEvent(new Event('input', { bubbles: true }));
-        await sleep(320);
+        setNativeValue(searchBox, value, false);
+        await sleep(350);
         optionEls = findOptions();
       }
     }
-    if (!optionEls.length) return false;
+
+    if (!optionEls.length) {
+      if (typedIntoSelf) {
+        // Free-text or tag/chip combobox (e.g. Skills, City autocomplete without listbox)
+        el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true, composed: true }));
+        el.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true, composed: true }));
+        await sleep(120);
+        el.dispatchEvent(new FocusEvent('blur', { bubbles: true, composed: true }));
+        if (typeof el.blur === 'function') el.blur();
+        return clean(el.value || '').length > 0;
+      }
+      return false;
+    }
 
     const opts = optionEls.map((o) => ({
       label: clean(o.textContent) || o.getAttribute('data-value') || '',
@@ -857,6 +909,17 @@
         if (M.booleanFor(opts[i].label, value) === true) { idx = i; break; }
         if (M.normalizeOption(opts[i].label) === M.normalizeOption(value)) { idx = i; break; }
       }
+    }
+    if (idx < 0 && !typedIntoSelf && el.tagName === 'INPUT' && !el.readOnly && !el.disabled) {
+      // Static options didn't match; filter by typing into searchable combobox
+      setNativeValue(el, value, false);
+      await sleep(320);
+      optionEls = findOptions();
+      const filteredOpts = optionEls.map((o) => ({
+        label: clean(o.textContent) || o.getAttribute('data-value') || '',
+        value: o.getAttribute('data-value') || clean(o.textContent) || '',
+      }));
+      idx = M.matchOption(filteredOpts, value, ctx);
     }
     if (idx >= 0 && optionEls[idx]) {
       const isOptionSelected = optionEls[idx].getAttribute('aria-selected') === 'true' || optionEls[idx].checked;
@@ -881,7 +944,7 @@
     const matchIdx = M.matchOption(opts, value, ctx);
     if (matchIdx >= 0 && items[matchIdx]) {
       const target = items[matchIdx].el;
-      const isAlreadyChecked = target.checked || target.getAttribute('aria-pressed') === 'true';
+      const isAlreadyChecked = target.checked || target.getAttribute('aria-checked') === 'true' || target.getAttribute('aria-pressed') === 'true';
       if (!isAlreadyChecked) {
         if (target.focus) target.focus({ preventScroll: true });
         if (target.tagName === 'INPUT') {
@@ -894,8 +957,9 @@
           }
         }
         target.click();
-        const wrapLabel = target.closest('label') || (target.id ? document.querySelector(`label[for="${CSS.escape(target.id)}"]`) : null);
-        if (wrapLabel && wrapLabel !== target) {
+        const root = (target.getRootNode && target.getRootNode()) || document;
+        const wrapLabel = closestDeep(target, 'label') || (target.id && root.querySelector ? root.querySelector(`label[for="${CSS.escape(target.id)}"]`) : null);
+        if (wrapLabel && wrapLabel !== target && !target.checked) {
           try { wrapLabel.click(); } catch (_) {}
         }
         target.dispatchEvent(new Event('input', { bubbles: true }));
@@ -906,7 +970,7 @@
     }
     for (const item of items) {
       const verdict = M.booleanFor(item.label, value);
-      const isAlreadyChecked = item.el.checked || item.el.getAttribute('aria-pressed') === 'true';
+      const isAlreadyChecked = item.el.checked || item.el.getAttribute('aria-checked') === 'true' || item.el.getAttribute('aria-pressed') === 'true';
       if (verdict === true && !isAlreadyChecked) {
         item.el.click();
         item.el.dispatchEvent(new Event('change', { bubbles: true }));
@@ -914,7 +978,7 @@
       }
     }
     for (const item of items) {
-      const isAlreadyChecked = item.el.checked || item.el.getAttribute('aria-pressed') === 'true';
+      const isAlreadyChecked = item.el.checked || item.el.getAttribute('aria-checked') === 'true' || item.el.getAttribute('aria-pressed') === 'true';
       if (M.normalizeOption(item.label) === M.normalizeOption(value) && !isAlreadyChecked) {
         item.el.click();
         return true;
@@ -926,8 +990,11 @@
   function fillCheckbox(desc, value) {
     const verdict = M.booleanFor(desc.label + ' ' + (desc.radioLabels?.[0]?.label || ''), value);
     const want = verdict === null ? /^(yes|true|1|current)\b/i.test(value) : verdict;
-    if (desc.el.checked !== want) desc.el.click();
-    return desc.el.checked === want;
+    const isAria = desc.el.tagName !== 'INPUT';
+    const isChecked = isAria ? desc.el.getAttribute('aria-checked') === 'true' : !!desc.el.checked;
+    if (isChecked !== want) desc.el.click();
+    const nowChecked = isAria ? desc.el.getAttribute('aria-checked') === 'true' : !!desc.el.checked;
+    return nowChecked === want;
   }
 
   async function attachFile(desc, which) {
@@ -978,12 +1045,26 @@
   // ---------------------------------------------------------------- actions
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+  let visionHintShown = false;
   async function optionalScreenshot() {
     if (!IS_TOP) return null;
+    const panel = document.querySelector('[data-filldesk-panel]');
+    const prevVis = panel ? panel.style.visibility : '';
     try {
+      if (panel) {
+        panel.style.visibility = 'hidden';
+        await sleep(40);
+      }
       const cap = await send({ type: 'capture-tab' });
       if (cap && cap.ok && cap.dataUrl) return cap.dataUrl;
+      if (cap && !cap.ok && /permission|activeTab/i.test(cap.error || '') && !visionHintShown) {
+        visionHintShown = true;
+        ui.line({ kind: 'warn', text: 'Vision paused — click "Enable Vision" in the FillDesk toolbar popup so AI can see page screenshots' });
+      }
     } catch (e) { /* vision capture optional */ }
+    finally {
+      if (panel) panel.style.visibility = prevVis;
+    }
     return null;
   }
 
@@ -1046,51 +1127,55 @@
     }
     if (!targets.length) return 0;
     try {
-      ui.line({ kind: 'ok', text: `AI analyzing ${targets.length} field(s) on this page…` });
       const screenshot = await optionalScreenshot();
-      const payloadFields = targets.slice(0, 40).map(({ idx, item }) =>
-        serializeFieldForAI(idx, item, {
-          rule_guess: item.decision.action === 'fill' ? `${item.decision.key} => ${clip(item.decision.value, 60)}` : '',
-        })
-      );
-      const res = await api('/api/autofill/analyze_page', {
-        method: 'POST',
-        body: {
-          url: location.href,
-          title: document.title || '',
-          job_id: storageGet('filldesk_last_job') || '',
-          screenshot,
-          fields: payloadFields,
-        },
-      });
-      const mappings = (res && res.mappings) || {};
+      ui.line({ kind: 'ok', text: `AI analyzing ${targets.length} field(s)${screenshot ? ' (with Vision)' : ''}…` });
+      const BATCH_SIZE = 35;
       let updated = 0;
-      for (const { idx, item } of targets) {
-        const m = mappings[String(idx)];
-        if (!m) continue;
-        if (m.action === 'skip') {
-          item.decision = {
-            action: 'skip',
-            key: item.decision.key,
-            value: '',
-            confidence: m.confidence || 0.9,
-            reason: 'skipped by AI analyzer',
-          };
-          mark(item.desc.el, 'manual');
-          updated++;
-        } else if (m.action === 'fill' && m.value) {
-          const wasSkip = item.decision.action !== 'fill';
-          item.decision = {
-            action: 'fill',
-            key: 'ai:' + clipLabel(item.desc),
-            value: String(m.value),
-            confidence: m.confidence || 0.85,
-            method: 'ai-analyzer',
-            review: wasSkip ? 'ai_mapped' : (item.decision.review || null),
-            reason: '',
-          };
-          mark(item.desc.el, item.decision.review ? 'review' : 'planned');
-          updated++;
+      for (let start = 0; start < targets.length; start += BATCH_SIZE) {
+        const chunk = targets.slice(start, start + BATCH_SIZE);
+        const payloadFields = chunk.map(({ idx, item }) =>
+          serializeFieldForAI(idx, item, {
+            rule_guess: item.decision.action === 'fill' ? `${item.decision.key} => ${clip(item.decision.value, 60)}` : '',
+          })
+        );
+        const res = await api('/api/autofill/analyze_page', {
+          method: 'POST',
+          body: {
+            url: location.href,
+            title: document.title || '',
+            job_id: storageGet('filldesk_last_job') || '',
+            screenshot: start === 0 ? screenshot : null,
+            fields: payloadFields,
+          },
+        });
+        const mappings = (res && res.mappings) || {};
+        for (const { idx, item } of chunk) {
+          const m = mappings[String(idx)];
+          if (!m) continue;
+          if (m.action === 'skip') {
+            item.decision = {
+              action: 'skip',
+              key: item.decision.key,
+              value: '',
+              confidence: m.confidence || 0.9,
+              reason: 'skipped by AI analyzer',
+            };
+            mark(item.desc.el, 'manual');
+            updated++;
+          } else if (m.action === 'fill' && m.value) {
+            const wasSkip = item.decision.action !== 'fill';
+            item.decision = {
+              action: 'fill',
+              key: 'ai:' + clipLabel(item.desc),
+              value: String(m.value),
+              confidence: m.confidence || 0.85,
+              method: 'ai-analyzer',
+              review: wasSkip ? 'ai_mapped' : (item.decision.review || null),
+              reason: '',
+            };
+            mark(item.desc.el, item.decision.review ? 'review' : 'planned');
+            updated++;
+          }
         }
       }
       if (updated > 0) {
@@ -1120,8 +1205,8 @@
     }
     if (!attention.length) return 0;
     try {
-      ui.line({ kind: 'ok', text: `verifying ${attention.length} field(s) visually & via DOM…` });
       const screenshot = await optionalScreenshot();
+      ui.line({ kind: 'ok', text: `verifying ${attention.length} field(s)${screenshot ? ' with Vision' : ' via DOM'}…` });
       const payloadFields = attention.slice(0, 25).map(({ idx, item, curVal, errText }) =>
         serializeFieldForAI(idx, item, { current_value: curVal, error_text: errText })
       );
@@ -1358,7 +1443,7 @@
   }
 
   function clearMarks() {
-    document.querySelectorAll('[data-filldesk]').forEach((el) => { el.style.outline = ''; delete el.dataset.filldesk; });
+    queryAllDeep('[data-filldesk]').forEach((el) => { el.style.outline = ''; delete el.dataset.filldesk; });
   }
 
   const isDateField = (desc, decision) => Boolean(
@@ -1503,12 +1588,13 @@
     }
     if (desc.kind === 'radio') {
       for (const r of (desc.radioLabels || [])) {
-        if (r.el && (r.el.checked || r.el.getAttribute('aria-pressed') === 'true')) return clean(r.label);
+        if (r.el && (r.el.checked || r.el.getAttribute('aria-checked') === 'true' || r.el.getAttribute('aria-pressed') === 'true')) return clean(r.label);
       }
       return '';
     }
     if (desc.kind === 'checkbox') {
-      return el.checked ? 'Yes' : '';
+      const isChecked = el.tagName === 'INPUT' ? !!el.checked : el.getAttribute('aria-checked') === 'true';
+      return isChecked ? 'Yes' : '';
     }
     if (desc.kind === 'editable') return clean(el.textContent || '');
     return clean(el.value || '');
@@ -1545,8 +1631,9 @@
   function stepNext() {
     captureManualAnswers().catch(() => {});
     if (state.settings.click_navigation === false) return ui.line({ kind: 'warn', text: 'navigation clicks are off in Settings' });
-    const candidates = Array.from(document.querySelectorAll('button, [role="button"], a, input[type="submit"], input[type="button"]'));
+    const candidates = queryAllDeep('button, [role="button"], a, input[type="submit"], input[type="button"]');
     for (const el of candidates) {
+      if (closestDeep(el, '[data-filldesk-panel]')) continue;
       const text = clean(el.textContent || el.value || el.getAttribute('aria-label') || '');
       const isWorkdayNav = el.getAttribute('data-automation-id') === 'bottom-navigation-next-button' ||
         el.getAttribute('data-automation-id') === 'page-navigation-next-button';
@@ -1604,8 +1691,8 @@
       const isQ = (/[?]/i.test(s) || /\b(experience with|why|describe|explain|how|what|tell|availability|expectation|rate your|have you|do you|are you|will you|can you|which|years of|rate|rank|agreement|agree to|consent to)\b/i.test(s));
       if (s.length > 7 && !isFileUploadPrompt(s) && isQ && !found.some((f) => f.toLowerCase() === s.toLowerCase())) found.push(s);
     };
-    document.querySelectorAll('label, legend, [data-filldesk-question], .label, .question, .ashby-application-form-question-title, [class*="question-title"], [class*="field-label"], [class*="marginY"], [class*="question-container"], [class*="form-group"]').forEach((el) => {
-      if (el.closest('input[type=file]') || el.querySelector('input[type=file]')) return;
+    queryAllDeep('label, legend, [data-filldesk-question], .label, .question, .ashby-application-form-question-title, [class*="question-title"], [class*="field-label"], [class*="marginY"], [class*="question-container"], [class*="form-group"]').forEach((el) => {
+      if (closestDeep(el, '[data-filldesk-panel]') || closestDeep(el, 'input[type=file]') || queryAllDeep('input[type=file]', el).length) return;
       const titleEl = el.querySelector('h1,h2,h3,h4,h5,h6,p,strong,b') || el;
       push(textOf(titleEl));
     });
@@ -1615,7 +1702,8 @@
       if (desc.legend) push(desc.legend);
       if (desc.label && desc.label !== 'Yes' && desc.label !== 'No') push(desc.label);
     }
-    document.querySelectorAll('input:not([type=file]):not([type=hidden]):not([type=submit]):not([type=button]):not([type=reset]), textarea, select').forEach((el) => {
+    queryAllDeep('input:not([type=file]):not([type=hidden]):not([type=submit]):not([type=button]):not([type=reset]), textarea, select').forEach((el) => {
+      if (closestDeep(el, '[data-filldesk-panel]')) return;
       const l = labelText(el);
       push(l.label || l.legend || l.section);
     });
@@ -1686,7 +1774,7 @@
 
   let currentManualIndex = -1;
   function jumpToNextManualField() {
-    const fields = Array.from(document.querySelectorAll('[data-filldesk="manual"], [data-filldesk="blocked"], [data-filldesk="review"]'))
+    const fields = queryAllDeep('[data-filldesk="manual"], [data-filldesk="blocked"], [data-filldesk="review"]')
       .filter((el) => el.offsetParent !== null || el.getClientRects().length > 0);
     if (!fields.length) {
       ui.line({ kind: 'ok', text: 'no manual fields remaining on this page' });
@@ -1716,13 +1804,32 @@
     if (jp.description) description = stripHtml(jp.description);
     if (description.length < 200) description = mainText();
 
+    const questions = extractQuestionsFromForm();
+    if (IS_TOP) {
+      try {
+        const frameCtx = await send({ type: 'broadcast-external', msg: { type: 'extract-context' } });
+        if (frameCtx && Array.isArray(frameCtx.results)) {
+          for (const fr of frameCtx.results) {
+            if (fr && Array.isArray(fr.questions)) {
+              for (const q of fr.questions) {
+                if (q && !questions.some((e) => e.toLowerCase() === q.toLowerCase())) questions.push(q);
+              }
+            }
+            if (fr && fr.text && description.length < 200) {
+              description = (description + '\n' + fr.text).trim();
+            }
+          }
+        }
+      } catch (e) { /* child frame context is optional */ }
+    }
+
     const payload = {
       url: location.href,
       title,
       company,
       location: jp.jobLocation ? clean(typeof jp.jobLocation === 'string' ? jp.jobLocation : [jp.jobLocation].flat().map((l) => (l && l.address ? [l.address.addressLocality, l.address.addressRegion, l.address.addressCountry].filter(Boolean).join(', ') : '')).join('; ')) : '',
       description: description.slice(0, 20000),
-      questions: extractQuestionsFromForm(),
+      questions: questions.slice(0, 50),
     };
 
     try {
@@ -2440,6 +2547,7 @@
             respond({ ok: true, title: document.title });
             break;
           }
+          case 'extract-context': respond({ ok: true, questions: extractQuestionsFromForm(), text: mainText().slice(0, 12000) }); break;
           case 'next': stepNext(); respond({ ok: true }); break;
           case 'status': respond({ ok: true, host: location.hostname, hasSnapshot: !!state.snapshot, fields: fieldElements().length, appLike: looksLikeApplication(), mounted: ui.isMounted(), visible: ui.isVisible(), dismissed: isDismissed() }); break;
           default: respond({ ok: false, error: 'unknown message' });

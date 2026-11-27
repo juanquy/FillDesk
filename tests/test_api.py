@@ -1486,6 +1486,53 @@ class GeneratedProseIsScrubbed(unittest.TestCase):
         if data.get("job_id"):
             call("DELETE", f"/api/jobs/{data['job_id']}")
 
+    def test_llm_multimodal_payloads_for_anthropic_gemini_ollama_and_fallback(self):
+        from unittest.mock import patch
+        from server import llm as llm_mod
+
+        img = "data:image/jpeg;base64,ZmFrZQ=="
+        base_cfg = {"max_tokens": 512, "temperature": 0.2}
+
+        # 1. Anthropic sends image block + text block
+        captured = {}
+        def fake_anthropic_post(url, body, headers=None, timeout=90):
+            captured["anthropic"] = body
+            return {"content": [{"type": "text", "text": '{"ok": true}'}]}
+        with patch.object(llm_mod.config, "env_llm", return_value={**base_cfg, "provider": "anthropic", "model": "claude-test", "api_key": "sk-ant-test", "base_url": "https://api.anthropic.com"}), \
+             patch.object(llm_mod, "_post", side_effect=fake_anthropic_post):
+            res = llm_mod.complete("sys", "user prompt", expect_json=True, image_data_url=img)
+        self.assertEqual(res, {"ok": True})
+        blocks = captured["anthropic"]["messages"][0]["content"]
+        self.assertEqual(blocks[0]["type"], "image")
+        self.assertEqual(blocks[0]["source"]["media_type"], "image/jpeg")
+        self.assertEqual(blocks[0]["source"]["data"], "ZmFrZQ==")
+
+        # 2. Gemini sends inlineData part + text part
+        def fake_gemini_post(url, body, headers=None, timeout=90):
+            captured["gemini"] = body
+            return {"candidates": [{"content": {"parts": [{"text": '{"ok": true}'}]}}]}
+        with patch.object(llm_mod.config, "env_llm", return_value={**base_cfg, "provider": "gemini", "model": "gemini-test", "api_key": "gk-test", "base_url": "https://generativelanguage.googleapis.com"}), \
+             patch.object(llm_mod, "_post", side_effect=fake_gemini_post):
+            res = llm_mod.complete("sys", "user prompt", expect_json=True, image_data_url=img)
+        self.assertEqual(res, {"ok": True})
+        parts = captured["gemini"]["contents"][0]["parts"]
+        self.assertEqual(parts[1]["inlineData"]["mimeType"], "image/jpeg")
+        self.assertEqual(parts[1]["inlineData"]["data"], "ZmFrZQ==")
+
+        # 3. Ollama sends images list and gracefully falls back to text-only on LLMError
+        calls = []
+        def fake_ollama_post(url, body, headers=None, timeout=90):
+            calls.append(body)
+            if len(calls) == 1:
+                raise llm_mod.LLMError("vision not supported by this model")
+            return {"message": {"content": '{"fallback": true}'}}
+        with patch.object(llm_mod.config, "env_llm", return_value={**base_cfg, "provider": "ollama", "model": "llama3", "api_key": "", "base_url": "http://127.0.0.1:11434"}), \
+             patch.object(llm_mod, "_post", side_effect=fake_ollama_post):
+            res = llm_mod.complete("sys", "user prompt", expect_json=True, image_data_url=img)
+        self.assertEqual(res, {"fallback": True})
+        self.assertEqual(calls[0]["messages"][1]["images"], ["ZmFrZQ=="])
+        self.assertNotIn("images", calls[1]["messages"][1])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

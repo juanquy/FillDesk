@@ -69,6 +69,17 @@ async function refresh() {
   });
   if (current && current.packet_id) sel.value = current.packet_id;
 
+  if (chrome.permissions && chrome.permissions.contains) {
+    try {
+      const hasVis = await chrome.permissions.contains({ origins: ['https://*/*', 'http://*/*'] });
+      const vBtn = $('#vision');
+      if (vBtn) {
+        vBtn.textContent = hasVis ? 'Vision active ✓' : 'Enable Vision';
+        vBtn.title = hasVis ? 'FillDesk can capture tab screenshots for your AI model' : 'Grant permission so FillDesk can capture tab screenshots for Vision AI';
+      }
+    } catch (e) {}
+  }
+
   const tab = await activeTab();
   if (tab && /^https?:/.test(tab.url || '')) {
     const page = await bg({ type: 'broadcast', msg: { type: 'status' }, tabId: tab.id });
@@ -120,5 +131,18 @@ $('#savejob').onclick = (e) => pageAction('save-job', e.target);
 $('#next').onclick = (e) => pageAction('next', e.target);
 const toggleBtn = $('#togglepanel');
 if (toggleBtn) toggleBtn.onclick = () => sendToPage({ type: 'toggle' });
+const visionBtn = $('#vision');
+if (visionBtn) {
+  visionBtn.onclick = async () => {
+    if (!chrome.permissions || !chrome.permissions.request) return;
+    try {
+      const granted = await chrome.permissions.request({ origins: ['https://*/*', 'http://*/*'] });
+      visionBtn.textContent = granted ? 'Vision active ✓' : 'Enable Vision';
+      setStatus(granted ? 'Vision enabled — AI can now inspect page screenshots' : 'Vision permission not granted', granted);
+    } catch (e) {
+      setStatus('could not request Vision permission: ' + e.message, false);
+    }
+  };
+}
 
 refresh();

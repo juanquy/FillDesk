@@ -294,56 +294,103 @@ def _openai_chat(cfg: dict, system: str, user: str, expect_json: bool, image_dat
     raise last or LLMError(f"no usable response from {cfg['base_url']}")
 
 
+def _parse_data_url(data_url: str | None) -> tuple[str, str] | None:
+    """Return (mime_type, base64_data) from a `data:image/...;base64,...` URL."""
+    if not data_url or not isinstance(data_url, str):
+        return None
+    m = re.match(r"^data:(image/[a-zA-Z0-9.+-]+);base64,(.+)$", data_url.strip(), re.S)
+    if not m:
+        return None
+    return m.group(1), m.group(2)
+
+
 def complete(system: str, user: str, expect_json: bool = True, settings: dict | None = None, image_data_url: str | None = None) -> Any:
     cfg = resolve(settings)
     provider = cfg["provider"]
     if provider == "none":
         raise LLMError("no LLM configured")
 
+    parsed_img = _parse_data_url(image_data_url)
+
     if provider in ("openai",):
         text = _openai_chat(cfg, system, user, expect_json, image_data_url=image_data_url)
     elif provider == "anthropic":
-        data = _post(
-            cfg["base_url"] + "/v1/messages",
-            {
-                "model": cfg["model"],
-                "max_tokens": cfg["max_tokens"],
-                "temperature": cfg["temperature"],
-                "system": system,
-                "messages": [{"role": "user", "content": user}],
-            },
-            {"x-api-key": cfg["api_key"], "anthropic-version": "2023-06-01"},
-        )
+        def _anthropic_req(use_img: bool) -> dict:
+            content: Any = user
+            if use_img and parsed_img:
+                mime, b64 = parsed_img
+                content = [
+                    {"type": "image", "source": {"type": "base64", "media_type": mime, "data": b64}},
+                    {"type": "text", "text": user},
+                ]
+            return _post(
+                cfg["base_url"] + "/v1/messages",
+                {
+                    "model": cfg["model"],
+                    "max_tokens": cfg["max_tokens"],
+                    "temperature": cfg["temperature"],
+                    "system": system,
+                    "messages": [{"role": "user", "content": content}],
+                },
+                {"x-api-key": cfg["api_key"], "anthropic-version": "2023-06-01"},
+            )
+        try:
+            data = _anthropic_req(use_img=bool(parsed_img))
+        except LLMError:
+            if not parsed_img:
+                raise
+            data = _anthropic_req(use_img=False)
         text = "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text")
     elif provider == "gemini":
-        data = _post(
-            cfg["base_url"] + f"/v1beta/models/{cfg['model']}:generateContent?key={cfg['api_key']}",
-            {
-                "systemInstruction": {"parts": [{"text": system}]},
-                "contents": [{"role": "user", "parts": [{"text": user}]}],
-                "generationConfig": {
-                    "temperature": cfg["temperature"],
-                    "maxOutputTokens": cfg["max_tokens"],
-                    **({"responseMimeType": "application/json"} if expect_json else {}),
+        def _gemini_req(use_img: bool) -> dict:
+            parts: list[dict[str, Any]] = [{"text": user}]
+            if use_img and parsed_img:
+                mime, b64 = parsed_img
+                parts.append({"inlineData": {"mimeType": mime, "data": b64}})
+            return _post(
+                cfg["base_url"] + f"/v1beta/models/{cfg['model']}:generateContent?key={cfg['api_key']}",
+                {
+                    "systemInstruction": {"parts": [{"text": system}]},
+                    "contents": [{"role": "user", "parts": parts}],
+                    "generationConfig": {
+                        "temperature": cfg["temperature"],
+                        "maxOutputTokens": cfg["max_tokens"],
+                        **({"responseMimeType": "application/json"} if expect_json else {}),
+                    },
                 },
-            },
-            {},
-        )
+                {},
+            )
+        try:
+            data = _gemini_req(use_img=bool(parsed_img))
+        except LLMError:
+            if not parsed_img:
+                raise
+            data = _gemini_req(use_img=False)
         cand = (data.get("candidates") or [{}])[0]
         text = "".join(p.get("text", "") for p in (cand.get("content") or {}).get("parts", []))
     elif provider == "ollama":
-        data = _post(
-            cfg["base_url"] + "/api/chat",
-            {
-                "model": cfg["model"],
-                "stream": False,
-                "format": "json" if expect_json else "",
-                "options": {"temperature": cfg["temperature"]},
-                "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
-            },
-            {},
-            timeout=TIMEOUT * 2,
-        )
+        def _ollama_req(use_img: bool) -> dict:
+            user_msg: dict[str, Any] = {"role": "user", "content": user}
+            if use_img and parsed_img:
+                user_msg["images"] = [parsed_img[1]]
+            return _post(
+                cfg["base_url"] + "/api/chat",
+                {
+                    "model": cfg["model"],
+                    "stream": False,
+                    "format": "json" if expect_json else "",
+                    "options": {"temperature": cfg["temperature"]},
+                    "messages": [{"role": "system", "content": system}, user_msg],
+                },
+                {},
+                timeout=TIMEOUT * 2,
+            )
+        try:
+            data = _ollama_req(use_img=bool(parsed_img))
+        except LLMError:
+            if not parsed_img:
+                raise
+            data = _ollama_req(use_img=False)
         text = (data.get("message") or {}).get("content") or ""
     else:
         raise LLMError(f"unknown provider {provider!r}")
