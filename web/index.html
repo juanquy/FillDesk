@@ -163,8 +163,18 @@
     </div>
 
     <div class="card">
-      <h2>Your reusable answers</h2>
-      <p class="muted">Highest-return 20 minutes in this whole tool. Write real answers once to the five questions every application asks; every packet reuses them instead of generating filler.</p>
+      <h2>Your reusable answers <span class="muted" id="p-boiler-count"></span></h2>
+      <p class="muted">Screening Q&amp;As reused across applications (e.g. years with a tool, reason for leaving, work preferences). Contact info, addresses, and work history belong in the sections above. Use the extension's <b>Learn Q&amp;A</b> button only on application pages to save new answers here.</p>
+      <div class="boiler-bar">
+        <input id="p-boiler-search" placeholder="Search questions or answers…">
+        <select id="p-boiler-filter">
+          <option value="all">All answers</option>
+          <option value="manual">Manual only</option>
+          <option value="learned">Learned only</option>
+          <option value="company">Company-specific</option>
+        </select>
+        <button class="ghost" id="p-boiler-clear-learned" type="button">Clear learned</button>
+      </div>
       <div id="p-boilerplate"></div>
       <button class="ghost" id="p-add-boiler">+ Add answer</button>
     </div>
@@ -295,7 +305,10 @@
         <div class="row"><label>Max tokens</label><input id="s-maxtok" type="number" step="256" min="512"></div>
         <label class="check"><input type="checkbox" id="s-nothink"> Don't let reasoning models think out loud (faster, and stops truncated packets)</label>
       </div>
-      <button id="s-test">Test model</button>
+      <div class="row inline" style="gap:8px;margin-top:6px">
+        <button id="s-test" type="button">Test model</button>
+        <button id="s-test-vision" class="ghost" type="button">Test Vision</button>
+      </div>
       <code id="s-test-out" class="block"></code>
     </div>
 

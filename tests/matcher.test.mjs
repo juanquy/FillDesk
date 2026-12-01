@@ -1015,3 +1015,34 @@ test('Indeed Employer 1 compound labels map to the right subfields without exp.c
   const rWageType = M.classify(f({ label: 'Employer 1: Wage Type *', type: 'radio', kind: 'radio' }), snap, {});
   assert.notEqual(rWageType.key, 'exp.company');
 });
+
+test('Paycom fields: Legal Name, split Start/End Date Day, Referral Source, Supervisor Name, Job Duties, Job Pay Rate', () => {
+  const snap = JSON.parse(JSON.stringify(SNAP));
+  snap.preferences = { how_heard: 'Indeed' };
+  snap.experience[0].start = '2021-06-15';
+  snap.experience[0].ref_name = 'Pat';
+  snap.experience[0].ref_last_name = 'Lee';
+
+  const rLegal = M.classify(f({ label: 'Legal Name *' }), snap, {});
+  assert.equal(rLegal.key, 'identity.full_name');
+  assert.equal(rLegal.value, 'Alex Rivera');
+
+  const rStartDay = M.classify(f({ label: 'Start Date - Date Day', section: 'Employment', type: 'text' }), snap, {});
+  assert.equal(rStartDay.key, 'exp.start_day');
+  assert.equal(rStartDay.value, '15');
+
+  const rRefSource = M.classify(f({ label: 'Referral Source' }), snap, {});
+  assert.equal(rRefSource.key, 'misc.how_heard');
+  assert.equal(rRefSource.value, 'Indeed');
+
+  const rSup = M.classify(f({ label: 'Supervisor Name', section: 'Employment' }), snap, {});
+  assert.equal(rSup.key, 'exp.supervisor');
+  assert.equal(rSup.value, 'Pat Lee');
+
+  const rDuties = M.classify(f({ label: 'Job Duties', section: 'Employment', type: 'textarea', tag: 'textarea' }), snap, {});
+  assert.equal(rDuties.key, 'exp.description');
+
+  const rPayRate = M.classify(f({ label: 'Job Pay Rate *' }), snap, {});
+  assert.equal(rPayRate.key, 'review.salary');
+  assert.equal(rPayRate.value, '$185,000');
+});

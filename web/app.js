@@ -236,6 +236,7 @@ function itemCard(host, item, fields, defaults) {
 function collect(host, fields) {
   return Array.from(host.querySelectorAll('.sub')).map((card) => {
     const obj = { id: card.dataset.id };
+    if (card.dataset.source) obj.source = card.dataset.source;
     for (const f of fields) {
       const el = card.querySelector(`[data-k="${f.key}"]`);
       if (!el) continue;
@@ -291,9 +292,37 @@ function renderEducation() {
   (PROFILE.education || []).forEach((e) => itemCard(host, e, EDU_FIELDS, { id_prefix: 'edu' }));
   bindCalendars(host);
 }
+function updateBoilerplateFilter() {
+  const host = $('#p-boilerplate');
+  if (!host) return;
+  const q = ($('#p-boiler-search') ? $('#p-boiler-search').value : '').trim().toLowerCase();
+  const mode = $('#p-boiler-filter') ? $('#p-boiler-filter').value : 'all';
+  const cards = Array.from(host.querySelectorAll('.sub'));
+  let shown = 0;
+  for (const c of cards) {
+    const lbl = (c.querySelector('input[data-k="label"]')?.value || '').toLowerCase();
+    const txt = (c.querySelector('textarea[data-k="text"]')?.value || '').toLowerCase();
+    const src = c.dataset.source || 'manual';
+    const isComp = /\u2014|--/.test(lbl);
+    const matchText = !q || lbl.includes(q) || txt.includes(q);
+    const matchMode = mode === 'all'
+      || (mode === 'manual' && src !== 'learned')
+      || (mode === 'learned' && src === 'learned')
+      || (mode === 'company' && isComp);
+    const vis = matchText && matchMode;
+    c.classList.toggle('hidden-filter', !vis);
+    if (vis) shown++;
+  }
+  const badge = $('#p-boiler-count');
+  if (badge) badge.textContent = cards.length ? `(${shown === cards.length ? cards.length : `${shown} of ${cards.length}`})` : '(0)';
+}
+
 function renderBoilerplate() {
   const host = $('#p-boilerplate'); host.innerHTML = '';
-  (PROFILE.boilerplate || []).forEach((b) => decorateAnswerCard(itemCard(host, b, BOIL_FIELDS, { id_prefix: 'ans' })));
+  const items = PROFILE.boilerplate || [];
+  const collapseByDefault = items.length > 3 && location.hash !== '#selftest-align';
+  items.forEach((b) => decorateAnswerCard(itemCard(host, b, BOIL_FIELDS, { id_prefix: 'ans' }), b, collapseByDefault));
+  updateBoilerplateFilter();
 }
 
 // Employer-specific prompts ("why this company?") cannot be answered before there is an
@@ -301,11 +330,45 @@ function renderBoilerplate() {
 // question at every company. Say what belongs there instead.
 const EMPLOYER_RX = /why (this|our|the|your)? ?\s*(company|team|organi[sz]ation|org|firm)|why us|why should we|why do you want to work|what (interests|attracts) you about|what do you know about us/i;
 
-function decorateAnswerCard(card) {
+function decorateAnswerCard(card, item = {}, startCollapsed = false) {
   if (!card) return card;
+  card.classList.add('boiler-card');
+  const src = item.source === 'learned' ? 'learned' : 'manual';
+  card.dataset.source = src;
+  if (startCollapsed) card.classList.add('collapsed');
+
   const label = card.querySelector('input[data-k="label"]');
   const ta = card.querySelector('textarea[data-k="text"]');
   if (!ta) return card;
+
+  const head = card.querySelector('.head');
+  if (head) {
+    const titleSpan = head.querySelector('span');
+    if (titleSpan) {
+      titleSpan.className = 'b-title';
+      const syncHead = () => {
+        const qText = (label && label.value.trim()) || 'New answer';
+        const aPrev = (ta.value || '').replace(/\s+/g, ' ').trim().slice(0, 70);
+        const chev = card.classList.contains('collapsed') ? '▸' : '▾';
+        const srcBadge = src === 'learned'
+          ? '<span class="badge blue">learned</span>'
+          : '<span class="badge">manual</span>';
+        titleSpan.innerHTML = `<span class="b-chev">${chev}</span><span class="b-q">${esc(qText)}</span>${aPrev ? `<span class="b-prev">— ${esc(aPrev)}</span>` : ''}${srcBadge}`;
+      };
+      syncHead();
+      if (label) label.addEventListener('input', syncHead);
+      ta.addEventListener('input', syncHead);
+      head.addEventListener('click', (e) => {
+        if (e.target.closest('button')) return;
+        card.classList.toggle('collapsed');
+        syncHead();
+      });
+    }
+    const rm = head.querySelector('button.x');
+    if (rm) {
+      rm.onclick = () => { card.remove(); updateBoilerplateFilter(); };
+    }
+  }
 
   const note = document.createElement('div');
   note.className = 'note';
@@ -353,7 +416,22 @@ function decorateAnswerCard(card) {
 }
 $('#p-add-exp').onclick = () => { itemCard($('#p-experience'), { id_prefix: 'exp' }, EXP_FIELDS, { id_prefix: 'exp' }); bindCalendars($('#p-experience')); };
 $('#p-add-edu').onclick = () => { itemCard($('#p-education'), { id_prefix: 'edu' }, EDU_FIELDS, { id_prefix: 'edu' }); bindCalendars($('#p-education')); };
-$('#p-add-boiler').onclick = () => decorateAnswerCard(itemCard($('#p-boilerplate'), { id_prefix: 'ans' }, BOIL_FIELDS, { id_prefix: 'ans' }));
+$('#p-add-boiler').onclick = () => {
+  decorateAnswerCard(itemCard($('#p-boilerplate'), { id_prefix: 'ans', source: 'manual' }, BOIL_FIELDS, { id_prefix: 'ans' }), { source: 'manual' }, false);
+  updateBoilerplateFilter();
+};
+if ($('#p-boiler-search')) $('#p-boiler-search').addEventListener('input', updateBoilerplateFilter);
+if ($('#p-boiler-filter')) $('#p-boiler-filter').addEventListener('change', updateBoilerplateFilter);
+if ($('#p-boiler-clear-learned')) {
+  $('#p-boiler-clear-learned').onclick = () => {
+    const host = $('#p-boilerplate');
+    const learnedCards = Array.from(host.querySelectorAll('.sub')).filter((c) => c.dataset.source === 'learned');
+    if (!learnedCards.length) return toast('No auto-learned answers to clear.', 'ok');
+    learnedCards.forEach((c) => c.remove());
+    updateBoilerplateFilter();
+    toast(`Removed ${learnedCards.length} learned answer(s) — click Save profile to apply.`, 'warn');
+  };
+}
 
 // Test hook: #selftest-align writes the left edge of every control in a labelled card
 // into the DOM, so "the boxes line up" is an assertion instead of a screenshot two
@@ -952,6 +1030,17 @@ $('#s-test').onclick = async () => {
   } catch (e) { $('#s-test-out').textContent = e.message; toast(e.message, 'err'); }
   loadStatus();
 };
+
+if ($('#s-test-vision')) {
+  $('#s-test-vision').onclick = async () => {
+    $('#s-test-out').textContent = 'sending test image to model…';
+    try {
+      const r = await api('/api/llm/test_vision', { method: 'POST', json: {} });
+      $('#s-test-out').textContent = JSON.stringify(r, null, 2);
+      toast(r.ok ? `Vision works (${r.elapsed_ms || 0}ms).` : 'Vision test failed — see output.', r.ok ? 'ok' : 'err');
+    } catch (e) { $('#s-test-out').textContent = e.message; toast(e.message, 'err'); }
+  };
+}
 
 $('#s-copy').onclick = async () => {
   try { await navigator.clipboard.writeText($('#s-token').value); toast('Token copied.', 'ok'); }

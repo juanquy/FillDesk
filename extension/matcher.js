@@ -67,9 +67,9 @@
     { key: 'exp.phone', rx: /(employer|company|organization|supervisor)\s*(phone|telephone|contact|mobile|number)|phone\s*(number)?\s*of\s*(employer|company|organization|supervisor)/ },
 
     // -- autocomplete attribute is the strongest single signal when present
-    { key: 'identity.first_name', rx: /given name|first name|firstname|forename/, autocomplete: ['given-name'] },
-    { key: 'identity.last_name', rx: /family name|last name|surname|lastname/, autocomplete: ['family-name'] },
-    { key: 'identity.full_name', rx: /(?:^|\s)(full name|your name|applicant name|candidate name|name of applicant)(?:$|\s)/ },
+    { key: 'identity.first_name', rx: /given name|first name|firstname|forename|legal first name/, autocomplete: ['given-name'] },
+    { key: 'identity.last_name', rx: /family name|last name|surname|lastname|legal last name/, autocomplete: ['family-name'] },
+    { key: 'identity.full_name', rx: /(?:^|\s)(full name|your name|applicant name|candidate name|name of applicant|legal name)(?:$|\s)/ },
     { key: 'identity.suffix', rx: /\bsuffix\b/i },
     { key: 'identity.pronouns', rx: /pronoun/ },
     { key: 'identity.email', rx: /e-?mail|email address/, autocomplete: ['email'] },
@@ -99,13 +99,16 @@
     // -- employment history (indexed; content.js maps "current"/"most recent" to index 0)
     { key: 'exp.title', rx: /(?:current|most recent|previous|present)\s*(?:job\s*)?(?:title|position|role)|job\s*title|position\s*title|role\s*title|your\s*(?:job\s*)?title|designation|\btitle\b/i },
     { key: 'exp.start_month', rx: /\b(start|from|begin|joined)\b.*\b(month|mo)\b|\b(month|mo)\b.*\b(start|from|begin|joined)\b/, requires: 'employment' },
+    { key: 'exp.start_day', rx: /^(?!.*\b(?:month|year|mm|yyyy)\b)(?:.*\b(?:start|from|begin|joined)\b.*\bday\b|.*\bday\b.*\b(?:start|from|begin|joined)\b)/, requires: 'employment' },
     { key: 'exp.start_year', rx: /\b(start|from|begin|joined)\b.*\b(year|yr)\b|\b(year|yr)\b.*\b(start|from|begin|joined)\b/, requires: 'employment' },
     { key: 'exp.start', rx: /\b(start|from|begin|joining|joined|since)\b\s*(date|month|year|mm)?/, requires: 'employment' },
     { key: 'exp.end_month', rx: /\b(end|to|until|through|leaving)\b.*\b(month|mo)\b|\b(month|mo)\b.*\b(end|to|until|through|leaving)\b/, requires: 'employment' },
+    { key: 'exp.end_day', rx: /^(?!.*\b(?:month|year|mm|yyyy)\b)(?:.*\b(?:end|to|until|through|leaving)\b.*\bday\b|.*\bday\b.*\b(?:end|to|until|through|leaving)\b)/, requires: 'employment' },
     { key: 'exp.end_year', rx: /\b(end|to|until|through|leaving)\b.*\b(year|yr)\b|\b(year|yr)\b.*\b(end|to|until|through|leaving)\b/, requires: 'employment' },
     { key: 'exp.end', rx: /\b(end|to|until|through|leaving|left|terminated)\b\s*(date|month|year|mm)?/, requires: 'employment' },
     { key: 'exp.location', rx: /^(?!.*\b(?:name|company|employer)\b.*(?:&|and)\s*location)(?:(?:job|position|role|employer|work|office)?\s*location\b|location of (?:employment|position))/i },
-    { key: 'exp.description', types: ['textarea', 'text'], rx: /(?:role|job|work|position|experience)?\s*description\b|responsibilities|duties|summary of duties/i },
+    { key: 'exp.supervisor', rx: /\b(?:supervisor|manager)\s*(?:full\s*)?name\b|\bdirect\s*supervisor\b/i },
+    { key: 'exp.description', types: ['textarea', 'text'], rx: /(?:role|job|work|position|experience)?\s*(?:description|duties)\b|responsibilities|summary of duties/i },
     { key: 'exp.reason_for_leaving', rx: /reason (for|of) (leaving|separation|departure)|why (did you leave|are you leaving)/ },
     { key: 'exp.company', rx: /(?:(?:current|most recent|previous|present|last)\s*(?:employer|company|organization|organisation)(?!.*(?:wage|salary|pay|type|supervisor|manager|phone|email|contact|hours|schedule|start|end|title|duties|responsibilities|description|reason))|employer\s*(?:\d+\s*:\s*)?(?:name(?:\s*(?:&|and)\s*location)?|company)|company(?:\s*name)?|organization(?:\s*name)?|name of (?:employer|company|organization)|\bemployer\b(?!.*(?:wage|salary|pay|type|supervisor|manager|phone|email|contact|hours|schedule|start|end|title|duties|responsibilities|description|reason)))/i },
 
@@ -127,18 +130,18 @@
     { key: 'certifications', rx: /certificat\w+|licence|license|credential|training and certification/ },
 
     // -- review-flagged
-    { key: 'review.salary', rx: /\b(salar\w+|compensation|desired pay|expected (pay|compensation)|rate expectation)\b/, review: 'salary' },
+    { key: 'review.salary', rx: /\b(salar\w+|compensation|desired pay|expected (pay|compensation)|rate expectation|(?:job\s*)?pay\s*rate)\b/, review: 'salary' },
     { key: 'review.relocation', rx: /(relocat\w*|willing to (move|relocate)|travel\s*(requirement|%|amount)?|work ?(model|preference)|are you (based|located|able to work))/, review: 'relocation' },
     { key: 'review.start_date', rx: /(start date|when (can|could) you start|earliest (start|availability)|available (from|to start)|notice period)/, review: 'start_date' },
     { key: 'review.references', rx: /(reference|referee).*(name|email|phone|relationship)?/, review: 'references' },
 
     // -- misc common fields
-    { key: 'misc.how_heard', rx: /how (did you (hear|find|learn)|about (this|the) (position|role|opening))|source of (application|awareness)|where did you hear/ },
+    { key: 'misc.how_heard', rx: /how (did you (hear|find|learn)|about (this|the) (position|role|opening))|source of (application|awareness|referral)|referral source|where did you hear/ },
     { key: 'misc.previous_employee', rx: /(?:previously|prior|ever|former)\s*(?:been\s*)?(?:worked|employed|contractor|employee)|previous\s*employment\s*with|previously\s*worked\s*for/i },
     { key: 'misc.currently_employed', rx: /(currently|are you) employed|current employment status/ },
     { key: 'misc.work_model', rx: /(remote|hybrid|onsite|on-site).*(preference|option|acceptab)|preferred (work )?(model|arrangement)/, review: 'relocation' },
     { key: 'misc.availability_hours', rx: /hours per week|availability|part[- ]?time hours/ },
-    { key: 'misc.legally_first_name', rx: /legal (first )?name|name (on|as it appears on) (legal )?documents/ },
+    { key: 'misc.legally_first_name', rx: /name (on|as it appears on) (legal )?documents/ },
     { key: 'misc.preferred_name', rx: /preferred name|nickname|name you (go by|prefer)/ },
     { key: 'misc.relocation_assistance', rx: /relocation (assistance|package|support) (needed|required)?/, review: 'relocation' },
     { key: 'misc.notice_period', rx: /notice period|how much notice/, review: 'start_date' },
@@ -1002,6 +1005,9 @@
           const d = parseDate(e.start);
           value = (d && d.mo) ? String(d.mo) : '';
           out.context = 'exp.start_month';
+        } else if (sub === 'start_day') {
+          const d = parseDate(e.start);
+          value = (d && d.d) ? String(d.d) : '';
         } else if (sub === 'start_year') {
           const d = parseDate(e.start);
           value = (d && d.y) ? String(d.y) : '';
@@ -1009,9 +1015,14 @@
           const d = parseDate(e.end);
           value = (d && d.mo) ? String(d.mo) : '';
           out.context = 'exp.end_month';
+        } else if (sub === 'end_day') {
+          const d = parseDate(e.end);
+          value = (d && d.d) ? String(d.d) : '';
         } else if (sub === 'end_year') {
           const d = parseDate(e.end);
           value = (d && d.y) ? String(d.y) : '';
+        } else if (sub === 'supervisor') {
+          value = e.supervisor || `${e.ref_name || ''} ${e.ref_last_name || ''}`.trim();
         } else if (sub === 'phone' || sub === 'company_phone') {
           value = digits(e.company_phone || e.phone || '');
           out.context = 'exp.phone';

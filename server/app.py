@@ -190,6 +190,27 @@ def r_llm_test(api: Api):
         return ok({"ok": False, "error": str(exc), "llm": llm.status()})
 
 
+@route("POST", "/api/llm/test_vision")
+def r_llm_test_vision(api: Api):
+    if not api.is_dashboard:
+        return fail("dashboard origin only", 403)
+    import time as _time
+    t0 = _time.monotonic()
+    tiny_png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    try:
+        out = llm.complete(
+            "Reply with JSON only.",
+            'Confirm you can receive images. Return {"vision_ok": true}',
+            True,
+            image_data_url=tiny_png,
+        )
+        ms = int((_time.monotonic() - t0) * 1000)
+        return ok({"ok": True, "echo": out, "elapsed_ms": ms, "llm": llm.status()})
+    except llm.LLMError as exc:
+        ms = int((_time.monotonic() - t0) * 1000)
+        return ok({"ok": False, "error": str(exc), "elapsed_ms": ms, "llm": llm.status()})
+
+
 # -- profile -----------------------------------------------------------------
 
 @route("GET", "/api/profile")

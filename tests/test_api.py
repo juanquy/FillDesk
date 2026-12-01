@@ -1570,8 +1570,45 @@ class GeneratedProseIsScrubbed(unittest.TestCase):
             self.assertIn("Preferred work arrangement", labels)
             self.assertFalse(any("disability" in l.lower() for l in labels))
             self.assertFalse(any("first name" in l.lower() for l in labels))
+            saved = next(b for b in prof.get("boilerplate", []) if b["label"] == "Preferred work arrangement")
+            self.assertEqual(saved.get("source"), "learned")
         finally:
             store.save_profile(orig_profile)
+
+    def test_learn_answers_rejects_ui_junk_and_never_dumps_raw_on_llm_error(self):
+        from unittest.mock import patch
+        from server import llm as llm_mod
+        orig_profile = store.load_profile()
+        try:
+            junk_entries = [
+                {"label": "Click to teach Gmail this conversation is important.", "value": "Yes"},
+                {"label": "Start Date - Date Day", "value": "30"},
+                {"label": "Legal Name", "value": "Alex Rivera"},
+                {"label": "Describe the job you want", "value": "Systems Admin"},
+                {"label": "Do you have reliable transportation?", "value": "Yes"},
+            ]
+            # On LLM timeout/error, must NOT dump raw DOM labels into profile
+            with patch("server.llm.status", return_value={"usable": True, "model": "mock-vision"}), \
+                 patch("server.llm.complete", side_effect=llm_mod.LLMError("timeout")):
+                code, data = call("POST", "/api/autofill/learn_answers", {"entries": junk_entries})
+            self.assertEqual(code, 200)
+            self.assertEqual(data.get("learned"), 0)
+            self.assertTrue(data.get("error"))
+            prof = store.load_profile()
+            self.assertEqual(len(prof.get("boilerplate", [])), len(orig_profile.get("boilerplate", [])))
+        finally:
+            store.save_profile(orig_profile)
+
+    def test_llm_test_vision_endpoint(self):
+        from unittest.mock import patch
+        code_forbidden, _ = call("POST", "/api/llm/test_vision", {}, origin="chrome-extension://abc")
+        self.assertEqual(code_forbidden, 403)
+        with patch("server.llm.complete", return_value={"vision_ok": True}) as mock_complete:
+            code, data = call("POST", "/api/llm/test_vision", {}, origin=BASE)
+        self.assertEqual(code, 200, data)
+        self.assertTrue(data.get("ok"))
+        self.assertIn("elapsed_ms", data)
+        self.assertTrue(str(mock_complete.call_args.kwargs.get("image_data_url") or "").startswith("data:image/png;base64,"))
 
 
 if __name__ == "__main__":

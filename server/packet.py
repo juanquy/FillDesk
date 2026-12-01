@@ -1374,11 +1374,37 @@ Return ONLY valid JSON:
 {"learned": [{"label": string, "text": string, "employer_specific": boolean}]}"""
 
 _STANDARD_CONTACT_RX = re.compile(
-    r"^(?:first\s*name|last\s*name|full\s*name|middle\s*name|email(?:\s*address)?|phone(?:\s*number)?|mobile|"
-    r"(?:street\s*)?address(?:\s*line\s*[12])?|city|state|zip(?:\s*code)?|postal(?:\s*code)?|country|"
-    r"linked\s*in|github|portfolio|website|url)\b",
+    r"^(?:first\s*name|last\s*name|full\s*name|middle\s*name|legal\s*(?:first\s*|last\s*)?name|"
+    r"(?:work\s*|personal\s*)?e-?mail(?:\s*address)?|phone(?:\s*number)?|mobile|"
+    r"(?:street\s*)?address(?:\s*line\s*[12])?|apt\s*/?\s*suite|city|state|zip(?:\s*code)?|postal(?:\s*code)?|country|"
+    r"linked\s*in|github|portfolio|website|url|"
+    r"(?:start|end)\s*date(?:\s*-\s*date\s*(?:day|month|year))?|date\s*(?:day|month|year)|"
+    r"job\s*(?:title|duties|pay\s*rate)|pay\s*period|supervisor(?:\s*name)?|"
+    r"search\w*|filter\s*by|select\s*language|slider|ask\s*anything|text\s*editor|"
+    r"describe\s+the\s+job\s+you\s+want|job\s+preferences|desired\s+(?:position|job\s+title)|"
+    r"preferred\s+job\s+(?:role|title)|target\s+job\s+title|what\s+(?:is\s+your\s+desired\s+role|job\s+are\s+you\s+looking\s+for))\b",
     re.IGNORECASE,
 )
+
+_UI_JUNK_RX = re.compile(
+    r"(?:teach\s+gmail|google\s+magic|previous\s+messages\s+in\s+the\s+conversation|"
+    r"job\s+search\s+alert|mouse\s+drag\s+for\s+full\s+3d|click\s+to\s+teach|"
+    r"send\s+an\s+email\s+to|visibleanyone|time-travel\s+diff|create\s+project|write\s+your\s+prompt)",
+    re.IGNORECASE,
+)
+
+
+def _is_non_answer_label(label: str) -> bool:
+    s = (label or "").strip()
+    if not s:
+        return True
+    if sensitive.blocked_reason(s):
+        return True
+    if _STANDARD_CONTACT_RX.match(s.lower()):
+        return True
+    if _UI_JUNK_RX.search(s):
+        return True
+    return False
 
 
 def learn_user_answers(
@@ -1392,7 +1418,8 @@ def learn_user_answers(
     if not isinstance(entries, list):
         entries = []
 
-    has_vision = bool(image_data_url and llm.status().get("usable"))
+    llm_usable = bool(llm.status().get("usable"))
+    has_vision = bool(image_data_url and llm_usable)
     clean_entries: list[dict[str, str]] = []
     for raw in entries[:35]:
         if not isinstance(raw, dict):
@@ -1405,9 +1432,7 @@ def learn_user_answers(
             continue
         if NEEDS_INPUT_MARK in val.lower():
             continue
-        if label and sensitive.blocked_reason(label):
-            continue
-        if label and _STANDARD_CONTACT_RX.match(label.lower()):
+        if label and _is_non_answer_label(label):
             continue
         entry_item: dict[str, str] = {"label": label[:240], "value": val[:1000]}
         if raw.get("section"):
@@ -1421,7 +1446,8 @@ def learn_user_answers(
 
     candidates: list[dict[str, Any]] = []
     used_vision = False
-    if llm.status().get("usable"):
+    llm_failed = False
+    if llm_usable:
         try:
             payload: dict[str, Any] = {"company": company, "entries": clean_entries}
             if page_title:
@@ -1440,17 +1466,22 @@ def learn_user_answers(
                         continue
                     lbl = str(item.get("label") or "").strip()
                     txt = str(item.get("text") or "").strip()
-                    if not lbl or not txt or sensitive.blocked_reason(lbl) or _STANDARD_CONTACT_RX.match(lbl.lower()):
+                    if not lbl or not txt or _is_non_answer_label(lbl):
                         continue
                     emp_spec = bool(item.get("employer_specific")) or config.employer_specific(lbl)
                     candidates.append({"label": lbl[:120], "text": txt[:1000], "employer_specific": emp_spec})
         except Exception:  # noqa: BLE001
+            llm_failed = True
             candidates = []
 
-    if not candidates:
+    # Only fall back to rule-based extraction when no LLM is configured — never dump raw
+    # uncleaned labels on a transient LLM/Vision timeout.
+    if not candidates and not llm_usable and not llm_failed:
         for e in clean_entries:
             lbl = e["label"]
-            if len(lbl) < 6:
+            if len(lbl) < 12 or _is_non_answer_label(lbl):
+                continue
+            if "?" not in lbl and not re.search(r"\b(experience|years|why|describe|explain|reason|willing|relocat|notice|availab|salary|compensation|transport|referral|hear about)\b", lbl, re.I):
                 continue
             candidates.append({
                 "label": lbl[:120],
@@ -1459,7 +1490,7 @@ def learn_user_answers(
             })
 
     if not candidates:
-        return {"learned": 0, "items": [], "vision": used_vision}
+        return {"learned": 0, "items": [], "vision": used_vision, "error": "model timeout or unavailable" if llm_failed else ""}
 
     boilerplate = list(profile.get("boilerplate") or [])
     learned_items: list[dict[str, str]] = []
@@ -1468,7 +1499,7 @@ def learn_user_answers(
     for c in candidates:
         lbl = c["label"]
         txt = c["text"]
-        if sensitive.blocked_reason(lbl) or _STANDARD_CONTACT_RX.match(lbl.lower()) or NEEDS_INPUT_MARK in txt.lower():
+        if _is_non_answer_label(lbl) or NEEDS_INPUT_MARK in txt.lower():
             continue
         if c.get("employer_specific") and comp_clean and not config.scoped_company(lbl):
             lbl = f"{lbl} \u2014 {comp_clean}"
@@ -1486,9 +1517,10 @@ def learn_user_answers(
             if str(existing.get("text") or "").strip() == txt.strip():
                 continue
             existing["text"] = txt
-            learned_items.append({"id": existing.get("id", ""), "label": lbl, "text": txt})
+            existing.setdefault("source", "learned")
+            learned_items.append({"id": existing.get("id", ""), "label": lbl, "text": txt, "source": existing.get("source", "learned")})
         else:
-            entry_obj = {"id": store.new_id("ans"), "label": lbl, "text": txt}
+            entry_obj = {"id": store.new_id("ans"), "label": lbl, "text": txt, "source": "learned"}
             boilerplate.append(entry_obj)
             learned_items.append(entry_obj)
 

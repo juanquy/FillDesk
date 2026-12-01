@@ -69,6 +69,9 @@
     token: '',
     settings: {},
     snapshot: null,
+    sourceMode: 'auto', // 'auto' | 'profile' | 'packet:<id>'
+    packets: [],
+    visionGranted: false,
     plan: [],
     running: false,
     cancelled: false,
@@ -1045,6 +1048,30 @@
   // ---------------------------------------------------------------- actions
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+  function downscaleDataUrl(dataUrl, maxWidth = 1280, quality = 0.65) {
+    return new Promise((resolve) => {
+      try {
+        const img = new Image();
+        img.onload = () => {
+          try {
+            const scale = img.width > maxWidth ? (maxWidth / img.width) : 1;
+            const w = Math.max(1, Math.round(img.width * scale));
+            const h = Math.max(1, Math.round(img.height * scale));
+            const canvas = document.createElement('canvas');
+            canvas.width = w;
+            canvas.height = h;
+            const ctx = canvas.getContext('2d');
+            if (!ctx) return resolve(dataUrl);
+            ctx.drawImage(img, 0, 0, w, h);
+            resolve(canvas.toDataURL('image/jpeg', quality));
+          } catch (e) { resolve(dataUrl); }
+        };
+        img.onerror = () => resolve(dataUrl);
+        img.src = dataUrl;
+      } catch (e) { resolve(dataUrl); }
+    });
+  }
+
   let visionHintShown = false;
   async function optionalScreenshot() {
     if (!IS_TOP) return null;
@@ -1056,10 +1083,20 @@
         await sleep(40);
       }
       const cap = await send({ type: 'capture-tab' });
-      if (cap && cap.ok && cap.dataUrl) return cap.dataUrl;
-      if (cap && !cap.ok && /permission|activeTab/i.test(cap.error || '') && !visionHintShown) {
-        visionHintShown = true;
-        ui.line({ kind: 'warn', text: 'Vision paused — click "Enable Vision" in the FillDesk toolbar popup so AI can see page screenshots' });
+      if (cap && cap.ok && cap.dataUrl) {
+        state.visionGranted = true;
+        if (ui && ui.setVision) ui.setVision(true);
+        return await downscaleDataUrl(cap.dataUrl, 1280, 0.65);
+      }
+      if (cap && !cap.ok) {
+        if (/permission|activeTab/i.test(cap.error || '')) {
+          state.visionGranted = false;
+          if (ui && ui.setVision) ui.setVision(false);
+        }
+        if (!visionHintShown) {
+          visionHintShown = true;
+          ui.line({ kind: 'warn', text: `Vision unavailable (${clip(cap.error || 'permission needed', 80)}) — click "Vision OFF" in the FillDesk header to enable` });
+        }
       }
     } catch (e) { /* vision capture optional */ }
     finally {
@@ -1642,6 +1679,11 @@
     const manual = !!(opts && opts.manual);
     const useVision = opts && opts.useVision !== undefined ? !!opts.useVision : true;
     if (!state.token || learnInFlight) return 0;
+    // Strict guardrail: NEVER harvest answers on non-application sites (Gmail, Search, ChatGPT, social feeds)
+    if (!looksLikeApplication()) {
+      if (manual) ui.line({ kind: 'warn', text: 'Learn Q&A only runs on job application pages' });
+      return 0;
+    }
     learnInFlight = true;
     try {
       let entries = collectManualEntries(useVision);
@@ -1662,10 +1704,10 @@
 
       if (!fresh.length && !manual) return 0;
 
-      if (manual) ui.line({ kind: 'ok', text: 'learning answers from this page…' });
+      if (manual) ui.line({ kind: 'ok', text: `learning answers from ${fresh.length} filled field(s)…` });
       const screenshot = (IS_TOP && useVision) ? await optionalScreenshot() : null;
       if (!fresh.length && !screenshot) {
-        if (manual) ui.line({ kind: 'warn', text: 'no new manual or edited answers found on this page' });
+        if (manual) ui.line({ kind: 'warn', text: 'no manual or edited answers found on this page yet' });
         return 0;
       }
 
@@ -1680,6 +1722,10 @@
         },
       });
       for (const e of fresh) learnedSignatures.add(`${e.label}\u0000${e.value}`);
+      if (res && res.error) {
+        ui.line({ kind: 'warn', text: `Learn Q&A could not analyze this page (${res.error}) — nothing was saved` });
+        return 0;
+      }
       if (res && res.learned > 0) {
         const previewLabels = (res.items || []).slice(0, 3).map((i) => clip(i.label || '', 32)).filter(Boolean).join(', ');
         const tag = res.vision ? ' (with Vision)' : '';
@@ -1687,7 +1733,7 @@
         return res.learned;
       }
       if (manual) {
-        ui.line({ kind: 'warn', text: 'no new reusable answers to save (already saved, contact-only, or compliance-protected)' });
+        ui.line({ kind: 'warn', text: 'no new reusable Q&A answers to save (already saved, profile/contact fields, or compliance-protected)' });
       }
       return 0;
     } catch (e) {
@@ -1699,7 +1745,6 @@
   }
 
   function stepNext() {
-    captureManualAnswers().catch(() => {});
     if (state.settings.click_navigation === false) return ui.line({ kind: 'warn', text: 'navigation clicks are off in Settings' });
     const candidates = queryAllDeep('button, [role="button"], a, input[type="submit"], input[type="button"]');
     for (const el of candidates) {
@@ -1781,7 +1826,6 @@
   }
 
   async function saveJob() {
-    captureManualAnswers().catch(() => {});
     const jp = jsonLdJobs()[0] || {};
     const host = location.hostname;
     const title = clean(jp.title || meta(['og:title', 'twitter:title']) || textOf(document.querySelector('h1')) || document.title);
@@ -1860,11 +1904,20 @@
     return true;
   }
 
-  async function prepareAndFill() {
+  function looksLikeBareWizardStep(title, description, hasJsonLd) {
+    if (hasJsonLd) return false;
+    const t = (title || '').trim().toLowerCase();
+    const wizardTitle = /^(personal information|my information|contact information|education|employment|work experience|experience|professional references|references|questions|application questions|authorization|voluntary disclosures|self[- ]identification|review|summary|my account|applications?)$/i.test(t);
+    const hasJobKeywords = /\b(responsibilities|qualifications|requirements|about the role|what you['’]ll do|who you are|preferred qualifications|job summary|job description|minimum qualifications|years of experience)\b/i.test(description || '');
+    const visibleInputs = fieldElements().filter((e) => isVisible(e.el)).length;
+    if (wizardTitle && !hasJobKeywords) return true;
+    if (visibleInputs >= 4 && !hasJobKeywords && (description || '').length < 1800) return true;
+    return false;
+  }
+
+  async function tailorJob() {
     if (state.running) return;
-    state.plan = [];
-    ui.setHeader('analyzing job…', true);
-    ui.line({ kind: 'ok', text: '1/3 analyzing job description on this page…' });
+    ui.setHeader('analyzing job posting…', true);
 
     const jp = jsonLdJobs()[0] || {};
     const host = location.hostname;
@@ -1893,6 +1946,15 @@
       } catch (e) { /* child frame context is optional */ }
     }
 
+    if (looksLikeBareWizardStep(title, description, !!jp.title)) {
+      ui.setHeader('no job description on this step', true);
+      ui.line({
+        kind: 'warn',
+        text: `This looks like a form step (“${clip(title, 32)}”), not a job posting. Run Tailor on the job listing page first, or click "Fill this page" to use your active Source.`,
+      });
+      return;
+    }
+
     const payload = {
       url: location.href,
       title,
@@ -1903,27 +1965,48 @@
     };
 
     try {
+      ui.setTailoring(true);
       ui.setHeader('tailoring with AI…', true);
-      ui.line({ kind: 'ok', text: `2/3 AI tailoring resume & answers for “${clip(title, 36)}”…` });
+      ui.line({ kind: 'ok', text: `tailoring resume, cover letter & answers for “${clip(title, 38)}”…` });
       const res = await api('/api/autofill/prepare_and_fill', { method: 'POST', body: payload });
       state.snapshot = res.snapshot;
+      state.plan = [];
       storageSet('filldesk_last_job', res.job_id);
+      if (res.packet_id) {
+        state.sourceMode = 'packet:' + res.packet_id;
+        await send({ type: 'save-packet', packet_id: res.packet_id });
+      }
+      await refreshSources(res.packet_id || '');
       const ats = res.ats || (res.snapshot && res.snapshot.ats) || null;
       const baseTitle = `${res.company || ''} · ${res.title || ''}`.replace(/^ · /, '');
       const hasAts = ats && typeof ats.coverage_percent === 'number';
-      ui.setHeader(hasAts ? `${baseTitle} · ${ats.coverage_percent}% ATS` : baseTitle, true);
+      ui.setHeader(hasAts ? `Ready · ${ats.coverage_percent}% ATS` : `Ready · ${clip(baseTitle, 28)}`, true);
       if (hasAts) {
         const topMatched = (ats.matched || []).slice(0, 5).map((m) => m.term).join(', ');
         const topMissing = (ats.missing_frequent || []).slice(0, 4).map((m) => m.term).join(', ');
         const detail = [topMatched ? `matched: ${topMatched}` : '', topMissing ? `missing: ${topMissing}` : ''].filter(Boolean).join(' · ');
         ui.line({ kind: 'ok', text: `ATS keyword coverage: ${ats.coverage_percent}%${detail ? ' (' + detail + ')' : ''}` });
       }
-      ui.line({ kind: 'ok', text: '3/3 tailored packet ready — filling application…' });
-      await run();
+      ui.line({ kind: 'ok', text: `tailored packet selected as Source — click "Fill this page" on each application step` });
     } catch (e) {
-      ui.line({ kind: 'warn', text: `AI tailoring error (${e.message}) — using Master Profile…` });
-      await quickFillProfile();
+      ui.line({ kind: 'bad', text: `tailoring failed: ${e.message}` });
+      ui.setHeader('tailoring failed', true);
+    } finally {
+      ui.setTailoring(false);
     }
+  }
+
+  async function fillCurrentPage() {
+    if (state.running) return;
+    state.plan = [];
+    if (state.sourceMode === 'profile') {
+      await quickFillProfile();
+      return;
+    }
+    state.snapshot = null;
+    await ensureSnapshot();
+    if (!state.snapshot) return;
+    await run();
   }
 
   async function quickFillProfile() {
@@ -1933,11 +2016,31 @@
     try {
       state.snapshot = await api('/api/autofill/snapshot?source=profile&host=' + encodeURIComponent(location.hostname));
       ui.setHeader(`${state.snapshot.identity.full_name || 'Profile'} · Master`, true);
-      ui.line({ kind: 'ok', text: 'filling directly from your Master Profile…' });
+      ui.line({ kind: 'ok', text: 'filling from Master Profile…' });
       await run();
     } catch (e) {
       ui.line({ kind: 'bad', text: 'could not load profile: ' + e.message });
     }
+  }
+
+  async function refreshSources(preferPacketId = '') {
+    try {
+      const latest = await api('/api/autofill/latest').catch(() => ({ packets: [] }));
+      const packets = Array.isArray(latest && latest.packets) ? latest.packets : [];
+      state.packets = packets;
+      const stored = await chrome.storage.local.get('packet_id');
+      const wanted = preferPacketId || (state.sourceMode.startsWith('packet:') ? state.sourceMode.slice(7) : (stored.packet_id || ''));
+      if (state.sourceMode !== 'profile') {
+        if (wanted && packets.some((p) => p.id === wanted)) {
+          state.sourceMode = 'packet:' + wanted;
+        } else if (packets.length) {
+          state.sourceMode = 'packet:' + packets[0].id;
+        } else {
+          state.sourceMode = 'profile';
+        }
+      }
+      ui.renderSources(packets, state.sourceMode);
+    } catch (e) { /* non-blocking source refresh */ }
   }
 
   async function buildPacketForSavedJob(jobId) {
@@ -1951,16 +2054,27 @@
 
   async function ensureSnapshot() {
     if (state.snapshot) return state.snapshot;
+    if (state.sourceMode === 'profile') {
+      try {
+        state.snapshot = await api('/api/autofill/snapshot?source=profile&host=' + encodeURIComponent(location.hostname));
+        return state.snapshot;
+      } catch (e) {
+        ui.setHeader('cannot load profile', false);
+        ui.line({ kind: 'bad', text: e.message });
+        return null;
+      }
+    }
     try {
       const stored = await chrome.storage.local.get('packet_id');
-      const qs = stored.packet_id ? `?packet_id=${encodeURIComponent(stored.packet_id)}` : '';
+      const pid = state.sourceMode.startsWith('packet:') ? state.sourceMode.slice(7) : (stored.packet_id || '');
+      const qs = pid ? `?packet_id=${encodeURIComponent(pid)}` : '';
       state.snapshot = await api('/api/autofill/snapshot' + qs);
-      ui.setHeader(`${state.snapshot.job.company || ''} · ${state.snapshot.job.title || ''}`.replace(/^ · /, ''), true);
       return state.snapshot;
     } catch (e) {
       try {
         state.snapshot = await api('/api/autofill/snapshot?source=profile&host=' + encodeURIComponent(location.hostname));
-        ui.setHeader(`${state.snapshot.identity.full_name || 'Profile'} · Master`, true);
+        state.sourceMode = 'profile';
+        ui.renderSources(state.packets, 'profile');
         return state.snapshot;
       } catch (_) {}
       ui.setHeader('no approved packet', false);
@@ -1982,30 +2096,47 @@
     function css() {
       return `
       .box{width:440px;min-width:380px;max-width:92vw;background:#12161d;color:#e8ecf3;border:1px solid #2a3442;border-radius:12px;
-           box-shadow:0 14px 44px rgba(0,0,0,.5);font-size:13.5px;overflow:hidden}
-      .hd{display:flex;align-items:center;gap:10px;padding:11px 14px;background:#171d26;border-bottom:1px solid #2a3442;cursor:grab;user-select:none;touch-action:none}
+           box-shadow:0 14px 44px rgba(0,0,0,.5);font-size:13px;overflow:hidden}
+      .hd{display:flex;align-items:center;gap:8px;padding:10px 12px;background:#171d26;border-bottom:1px solid #2a3442;cursor:grab;user-select:none;touch-action:none}
       .hd.dragging{cursor:grabbing}
-      .grip{color:#5c6b82;font-size:13.5px;cursor:grab;letter-spacing:-1.5px;user-select:none;margin-right:2px;display:inline-flex;align-items:center}
+      .grip{color:#5c6b82;font-size:13px;cursor:grab;letter-spacing:-1.5px;user-select:none;display:inline-flex;align-items:center}
       .hd.dragging .grip{cursor:grabbing}
       .dot{width:9px;height:9px;border-radius:50%;background:#ef5f5f;flex:none}
       .dot.on{background:#2fbf7a}
-      .ttl{font-weight:700;font-size:15px;letter-spacing:.2px}
-      .ver{color:#63708a;font-size:11.5px;font-weight:600;margin-right:4px}
-      .sub{color:#93a0b5;font-size:12.5px;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-      .mini{background:#202735;border:1px solid #2a3442;color:#cdd6e3;border-radius:6px;padding:4px 9px;font-size:13px;cursor:pointer;line-height:1}
+      .ttl{font-weight:700;font-size:14.5px;letter-spacing:.2px}
+      .ver{color:#63708a;font-size:11px;font-weight:600;margin-right:auto}
+      .pill{background:#202735;border:1px solid #303c4e;color:#9fb0c8;border-radius:999px;padding:3px 9px;font-size:11.5px;font-weight:600;cursor:pointer;line-height:1.2;white-space:nowrap}
+      .pill:hover{border-color:#5b8cff;color:#fff}
+      .pill.on{background:#183329;border-color:#2fbf7a;color:#8fe0b6}
+      .pill.off{background:#2a1f1d;border-color:#6b3b36;color:#f0c48a}
+      .mini{background:#202735;border:1px solid #2a3442;color:#cdd6e3;border-radius:6px;padding:4px 8px;font-size:13px;cursor:pointer;line-height:1}
       .mini:hover{background:#2e3849;color:#fff}
-      .mini.close{font-size:14px;padding:3px 8px;margin-left:2px}
+      .mini.close{font-size:13.5px;padding:3px 8px}
       .mini.close:hover{background:#ef5f5f;border-color:#ef5f5f;color:#fff}
-      .btns{display:flex;flex-wrap:wrap;gap:8px;padding:12px 14px}
-      .btn{flex:1 1 calc(25% - 8px);min-width:85px;background:#252d3b;border:1px solid #33405200;color:#e8ecf3;border-radius:8px;padding:8px 10px;font-size:13px;cursor:pointer;font-weight:600;text-align:center}
+      .srcbar{display:flex;align-items:center;gap:8px;padding:9px 12px 6px;background:#141922;border-bottom:1px solid #1d2531}
+      .srcbar label{color:#8fa0b8;font-size:11.5px;font-weight:600;text-transform:uppercase;letter-spacing:.4px;flex:none}
+      .srcbar select{flex:1;min-width:0;background:#0f141a;border:1px solid #2a3442;color:#e8ecf3;border-radius:7px;padding:6px 8px;font-size:12.5px;cursor:pointer}
+      .srcbar select:focus{outline:1px solid #5b8cff;border-color:#5b8cff}
+      .srcbar .linkbtn{flex:none;background:transparent;border:1px solid #2a3442;color:#9db8ff;border-radius:7px;padding:5px 9px;font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap}
+      .srcbar .linkbtn:hover{background:#202a3b;border-color:#5b8cff;color:#fff}
+      .prirow{display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:10px 12px 6px}
+      .tools{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;padding:4px 12px 10px}
+      .btn{background:#252d3b;border:1px solid #334052;color:#e8ecf3;border-radius:8px;padding:8px 10px;font-size:12.5px;cursor:pointer;font-weight:600;text-align:center;line-height:1.2}
       .btn:hover{background:#2e3849}
+      .btn.big{padding:10px 12px;font-size:13.5px}
+      .btn.tailor{background:#1f2c42;border-color:#3a5278;color:#d6e4ff}
+      .btn.tailor:hover{background:#283a58;border-color:#5b8cff;color:#fff}
       .btn.pri{background:#5b8cff;border-color:#5b8cff;color:#fff}
+      .btn.pri:hover{background:#4c7df0}
       .btn.stop{background:#ef5f5f;border-color:#ef5f5f;color:#fff}
+      .btn.sm{padding:6px 6px;font-size:12px}
       .bar{height:4px;background:#202735}
       .bar>i{display:block;height:100%;width:0;background:#5b8cff;transition:width .18s}
-      .legend{display:flex;gap:12px;padding:0 14px 10px;color:#93a0b5;font-size:12px}
-      .legend i{display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:5px}
-      .log{max-height:240px;overflow:auto;padding:0 14px 12px;font-size:12.5px;line-height:1.55}
+      .statbar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 12px;background:#151b24;border-top:1px solid #1e2633;border-bottom:1px solid #1e2633}
+      .sub{color:#cdd6e3;font-size:12px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+      .legend{display:flex;gap:10px;color:#93a0b5;font-size:11.5px;flex:none}
+      .legend i{display:inline-block;width:7px;height:7px;border-radius:2px;margin-right:4px}
+      .log{max-height:220px;overflow:auto;padding:6px 12px 10px;font-size:12.5px;line-height:1.5}
       .log div{padding:4px 0;border-bottom:1px solid #1c232e;white-space:pre-line}
       .log .ok{color:#8fe0b6}.log .warn{color:#f0c48a}.log .bad{color:#f3a1a1}
       .sum{padding:11px 14px;background:#171d26;border-top:1px solid #2a3442;color:#cdd6e3;font-size:13px}
@@ -2047,28 +2178,38 @@
           <span class="grip" title="Drag up/down">⋮⋮</span>
           <span class="dot" id="fd-dot"></span><span class="ttl">FillDesk</span>
           <span class="ver" id="fd-ver"></span>
-          <span class="sub" id="fd-sub">connecting…</span>
-          <button class="mini" id="fd-min" title="collapse">–</button>
-          <button class="mini close" id="fd-close" title="Close FillDesk on this page">✕</button>
+          <button class="pill off" id="fd-vision" type="button" title="Vision lets AI see page screenshots to match tricky widgets. Click to configure in popup.">👁 Vision OFF</button>
+          <button class="mini" id="fd-settings" type="button" title="Open FillDesk settings &amp; Vision controls">⚙</button>
+          <button class="mini" id="fd-min" type="button" title="collapse">–</button>
+          <button class="mini close" id="fd-close" type="button" title="Close FillDesk on this page">✕</button>
         </div>
         <div class="body">
           <div class="bar"><i id="fd-prog"></i></div>
-          <div class="btns">
-            <button class="btn pri" id="fd-fill" title="1-click: tailor with AI & autofill">Tailor &amp; Fill</button>
-            <button class="btn" id="fd-quick" title="1-click: fast autofill from profile">Profile Fill</button>
-            <button class="btn" id="fd-scan">Preview</button>
-            <button class="btn" id="fd-save">Save job</button>
-            <button class="btn" id="fd-learn" title="Learn new questions &amp; your answers on this page into your Answer Bank (uses Vision when enabled)">Learn</button>
-            <button class="btn" id="fd-next">Next page</button>
-            <button class="btn" id="fd-packet">View packet</button>
-            <button class="btn" id="fd-cover" style="display:none">Cover letter</button>
-            <button class="btn off" id="fd-review" title="ask before each field">Ask per field</button>
-            <button class="btn" id="fd-settings">Settings</button>
+          <div class="srcbar">
+            <label for="fd-source">Source</label>
+            <select id="fd-source" title="Choose which Tailored Packet or Master Profile to use when filling">
+              <option value="profile">Master Profile</option>
+            </select>
+            <button class="linkbtn" id="fd-packet" type="button" title="Open active packet or dashboard">View ↗</button>
           </div>
-          <div class="legend">
-            <span><i style="background:#2fbf7a"></i>filled</span>
-            <span><i style="background:#e6a23c"></i>verify</span>
-            <span><i style="background:#ef5f5f"></i>manual (you answer)</span>
+          <div class="prirow">
+            <button class="btn big tailor" id="fd-tailor" type="button" title="Run on a job posting page to tailor your resume, cover letter &amp; answers for this job">✦ Tailor this job</button>
+            <button class="btn big pri" id="fd-fill" type="button" title="Fill this application page using the selected Source">▶ Fill this page</button>
+          </div>
+          <div class="tools">
+            <button class="btn sm" id="fd-scan" type="button" title="Preview what FillDesk will fill on this page">Preview</button>
+            <button class="btn sm" id="fd-next" type="button" title="Click Next/Continue (never Submit)">Next page</button>
+            <button class="btn sm" id="fd-learn" type="button" title="Manually save new Q&amp;A answers you typed on this page into your Answer Bank">Learn Q&amp;A</button>
+            <button class="btn sm off" id="fd-review" type="button" title="Ask before filling each field">Ask per field ○</button>
+            <button class="btn sm" id="fd-cover" type="button" style="display:none;grid-column:1 / -1">Cover letter</button>
+          </div>
+          <div class="statbar">
+            <span class="sub" id="fd-sub">connecting…</span>
+            <div class="legend">
+              <span><i style="background:#2fbf7a"></i>filled</span>
+              <span><i style="background:#e6a23c"></i>verify</span>
+              <span><i style="background:#ef5f5f"></i>manual</span>
+            </div>
           </div>
           <div class="rev" id="fd-rev" style="display:none">
             <div class="revq" id="fd-revq">field 1 of 1</div>
@@ -2225,15 +2366,23 @@
       $('fd-close').onclick = () => {
         dismissPanel();
       };
-      $('fd-fill').onclick = () => {
-        prepareAndFill();
-      };
-      $('fd-quick').onclick = () => quickFillProfile();
+      $('fd-tailor').onclick = () => tailorJob();
+      $('fd-fill').onclick = () => fillCurrentPage();
       $('fd-scan').onclick = () => preview();
-      $('fd-save').onclick = () => saveJob();
       $('fd-learn').onclick = () => captureManualAnswers({ manual: true, useVision: true });
       $('fd-next').onclick = () => stepNext();
       $('fd-settings').onclick = () => chrome.runtime.sendMessage({ type: 'open-popup' });
+      $('fd-vision').onclick = () => chrome.runtime.sendMessage({ type: 'open-popup' });
+      $('fd-source').onchange = async () => {
+        const v = $('fd-source').value;
+        state.sourceMode = v;
+        state.snapshot = null;
+        state.plan = [];
+        if (v.startsWith('packet:')) {
+          await send({ type: 'save-packet', packet_id: v.slice(7) });
+        }
+        preview().catch(() => {});
+      };
       if ($('fd-cover')) $('fd-cover').onclick = () => draftCover();
       $('fd-review').onclick = () => setReviewEach(!state.reviewEach);
       $('fd-ry').onclick = () => ui.answerReview('fill');
@@ -2241,9 +2390,16 @@
       $('fd-ra').onclick = () => ui.answerReview('all');
       $('fd-rs').onclick = () => ui.answerReview('stop');
       $('fd-packet').onclick = async () => {
+        if (state.sourceMode.startsWith('packet:')) {
+          window.open(`${state.server}/#packet=${state.sourceMode.slice(7)}`, '_blank');
+          return;
+        }
         const last = storageGet('filldesk_last_job');
-        if (!last) return line({ kind: 'warn', text: 'save or tailor a job first' });
-        buildPacketForSavedJob(last);
+        if (last) {
+          buildPacketForSavedJob(last);
+        } else {
+          window.open(`${state.server}/#profile`, '_blank');
+        }
       };
     }
 
@@ -2292,13 +2448,54 @@
         headEl.textContent = text || (connected ? 'connected' : 'not connected');
         root.querySelector('#fd-dot').classList.toggle('on', !!connected);
       },
+      setVision(on) {
+        const v = root.querySelector('#fd-vision');
+        if (!v) return;
+        v.classList.toggle('on', !!on);
+        v.classList.toggle('off', !on);
+        v.textContent = on ? '👁 Vision ON' : '👁 Vision OFF';
+        v.title = on
+          ? 'Vision is active: AI sees screenshots of tricky widgets'
+          : 'Vision permission not granted — click to open popup and click Enable Vision';
+      },
+      renderSources(packets, activeMode) {
+        const sel = root.querySelector('#fd-source');
+        if (!sel) return;
+        sel.innerHTML = '';
+        for (const p of (packets || []).slice(0, 12)) {
+          const opt = document.createElement('option');
+          opt.value = 'packet:' + p.id;
+          const job = p.job || {};
+          const atsPct = p.resume && p.resume.ats && typeof p.resume.ats.coverage_percent === 'number'
+            ? ` (${p.resume.ats.coverage_percent}% ATS)` : '';
+          const label = `✦ ${clip(job.title || 'Tailored packet', 26)}${job.company ? ' @ ' + clip(job.company, 18) : ''}${atsPct}`;
+          opt.textContent = label;
+          sel.appendChild(opt);
+        }
+        const profOpt = document.createElement('option');
+        profOpt.value = 'profile';
+        profOpt.textContent = 'Master Profile (direct)';
+        sel.appendChild(profOpt);
+        sel.value = activeMode && Array.from(sel.options).some((o) => o.value === activeMode)
+          ? activeMode
+          : (packets && packets.length ? 'packet:' + packets[0].id : 'profile');
+        const pkBtn = root.querySelector('#fd-packet');
+        if (pkBtn) pkBtn.textContent = sel.value.startsWith('packet:') ? 'Packet ↗' : 'Profile ↗';
+      },
+      setTailoring(on) {
+        const btn = root.querySelector('#fd-tailor');
+        if (!btn) return;
+        btn.disabled = !!on;
+        btn.textContent = on ? '✦ Tailoring…' : '✦ Tailor this job';
+      },
       setRunning(on) {
         running = on;
         const btn = root.querySelector('#fd-fill');
-        btn.textContent = on ? 'Filling… (click to stop)' : 'Tailor & Fill';
+        btn.textContent = on ? 'Stop fill' : '▶ Fill this page';
         btn.classList.toggle('stop', on);
+        btn.classList.toggle('pri', !on);
         if (on) btn.onclick = () => stop();
-        else btn.onclick = () => prepareAndFill();
+        else btn.onclick = () => fillCurrentPage();
       },
       summary(r, navAllowed, undoable, stopped) {
         const sum = root.querySelector('#fd-sum');
@@ -2473,6 +2670,9 @@
   }
 
   async function uiCheckServer() {
+    const vRes = await send({ type: 'check-vision-permission' }).catch(() => null);
+    state.visionGranted = !!(vRes && vRes.granted);
+    ui.setVision(state.visionGranted);
     if (!state.token) {
       ui.setHeader('add your token in the extension popup', false);
       return;
@@ -2482,6 +2682,10 @@
       ui.setHeader(`${st.llm.provider === 'none' ? 'rule-based' : st.llm.provider} · ${st.jobs} saved`, true);
       const settings = await api('/api/settings').catch(() => null);
       if (settings && settings.autofill) state.settings = { ...state.settings, ...settings.autofill };
+      await refreshSources();
+      if (fieldElements().length > 0) {
+        preview().catch(() => {});
+      }
     } catch (e) {
       ui.setHeader('server not running', false);
     }
@@ -2489,6 +2693,9 @@
 
   let lastHref = location.href;
   let lastStepHeader = '';
+  let lastObservedFields = -1;
+  let domObserverTimer = null;
+
   function currentStepHeading() {
     const el = document.querySelector('[data-automation-id="pageHeader"], [aria-current="step"], [data-automation-id="progressBarStepActive"], [data-automation-id="subPageTitle"], h1, h2');
     return el ? clean(el.textContent || el.innerText || '') : '';
@@ -2496,11 +2703,11 @@
 
   function handleNavigation() {
     if (!IS_TOP) return;
-    captureManualAnswers().catch(() => {});
     const isApp = looksLikeApplication();
     if (isApp) {
       if (isDismissed()) return;
       state.plan = [];
+      lastObservedFields = -1;
       if (!ui.isMounted()) {
         ui.mount();
         uiCheckServer();
@@ -2513,6 +2720,23 @@
         ui.hide();
       }
     }
+  }
+
+  function startWizardObserver() {
+    if (!IS_TOP || typeof MutationObserver === 'undefined' || !document.body) return;
+    const obs = new MutationObserver(() => {
+      if (state.running || !ui.isMounted() || !ui.isVisible() || !looksLikeApplication()) return;
+      if (domObserverTimer) clearTimeout(domObserverTimer);
+      domObserverTimer = setTimeout(() => {
+        if (state.running || !ui.isVisible()) return;
+        const count = fieldElements().filter((e) => isVisible(e.el)).length;
+        if (count !== lastObservedFields && count > 0) {
+          lastObservedFields = count;
+          preview().catch(() => {});
+        }
+      }, 450);
+    });
+    obs.observe(document.body, { childList: true, subtree: true });
   }
 
   function checkNavigation() {
@@ -2550,18 +2774,15 @@
     }
     if (storageGet('filldesk_review_each') === '1') { state.reviewEach = true; ui.setReviewEach(true); }
 
-    // Run continuous lightweight check for SPA client-side navigations (e.g. LinkedIn, Workday)
+    // Run continuous lightweight check for SPA client-side navigations (e.g. LinkedIn, Workday, Paycom)
     setInterval(checkNavigation, 500);
+    startWizardObserver();
 
     window.addEventListener('popstate', () => { lastHref = location.href; handleNavigation(); });
     window.addEventListener('hashchange', () => { lastHref = location.href; handleNavigation(); });
     document.addEventListener('click', (e) => {
       const btn = e.target && e.target.closest && e.target.closest('a, button, [role="button"], [role="link"], [role="tab"], input[type="submit"], input[type="button"]');
       if (btn && !closestDeep(btn, '[data-filldesk-panel]')) {
-        const label = clean(btn.textContent || btn.value || btn.getAttribute('aria-label') || '');
-        if (IS_TOP && looksLikeApplication() && /\b(submit|apply|send|next|continue|save\s*&\s*continue|review|finish|complete)\b/i.test(label)) {
-          captureManualAnswers({ manual: false, useVision: true }).catch(() => {});
-        }
         setTimeout(checkNavigation, 250);
         setTimeout(checkNavigation, 800);
       }

@@ -126,6 +126,17 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
         respond({ ok: true });
         break;
       }
+      case 'check-vision-permission': {
+        try {
+          const granted = chrome.permissions && chrome.permissions.contains
+            ? await chrome.permissions.contains({ origins: ['https://*/*', 'http://*/*'] })
+            : false;
+          respond({ ok: true, granted: !!granted });
+        } catch (e) {
+          respond({ ok: true, granted: false });
+        }
+        break;
+      }
       case 'capture-tab': {
         try {
           const winId = sender.tab && sender.tab.windowId;
