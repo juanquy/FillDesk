@@ -1012,19 +1012,29 @@
   async function revealHiddenFileUploader(targetInput) {
     if (!targetInput || isVisible(targetInput)) return false;
     if (!isWrapperHidden(targetInput)) return false;
-    const scope = closestDeep(
-      targetInput,
-      '#resumator-resume, .form-group, .field, fieldset, [id*="resume" i], [id*="cover" i], [class*="resume" i], [class*="cover" i], [class*="upload" i]'
-    );
-    if (!scope) return false;
 
-    const explicitToggle = queryAllDeep(
-      '#resumator-choose-upload, a[id*="choose-upload" i], a[id*="switch-upload" i], button[data-source="attach" i], a[data-source="attach" i]',
-      scope
-    ).find(isVisible);
+    // Walk past every hidden ancestor to the first VISIBLE container (a toggle link
+    // that reveals a display:none wrapper must live outside that hidden wrapper).
+    let visAnc = parentOrHost(targetInput);
+    while (visAnc && visAnc !== document && visAnc !== document.body && visAnc.nodeType === 1 && !isVisible(visAnc)) {
+      visAnc = parentOrHost(visAnc);
+    }
+    const scopes = [];
+    if (visAnc && visAnc.nodeType === 1) scopes.push(visAnc);
+    const outer = visAnc && visAnc.nodeType === 1
+      ? closestDeep(visAnc, '#resumator-resume, .form-group, .field, fieldset, section')
+      : null;
+    if (outer && outer !== visAnc) scopes.push(outer);
+    if (!scopes.length) return false;
 
-    let revealEl = explicitToggle || null;
-    if (!revealEl) {
+    let revealEl = null;
+    for (const scope of scopes) {
+      revealEl = queryAllDeep(
+        '#resumator-choose-upload, #resumator-stageone-choose-upload, a[id*="choose-upload" i], a[id*="switch-upload" i], button[data-source="attach" i], a[data-source="attach" i]',
+        scope
+      ).find(isVisible) || null;
+      if (revealEl) break;
+
       const links = queryAllDeep('a, button[type="button"], [role="button"]', scope).filter(isVisible);
       const hasPastePeer = links.some((a) => /\b(paste|enter manually|type manually)\b/i.test(clean(a.textContent || '')));
       if (hasPastePeer) {
@@ -1032,6 +1042,7 @@
           const t = clean(a.textContent || '');
           return /^(attach|upload)\b/i.test(t) && !/\b(paste|submit|apply|cancel|remove|delete)\b/i.test(t);
         }) || null;
+        if (revealEl) break;
       }
     }
 
