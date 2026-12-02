@@ -40,11 +40,45 @@ async function sendToPage(msg) {
   return bg({ type: 'broadcast', msg, tabId: tab.id });
 }
 
+async function refreshVision() {
+  const vBtn = $('#vision');
+  const revBtn = $('#vision-revoke');
+  const info = $('#vision-info');
+  if (!vBtn || !chrome.permissions || !chrome.permissions.contains) return false;
+  try {
+    const hasHttps = await chrome.permissions.contains({ origins: ['https://*/*'] });
+    let hasSite = false;
+    const tab = await activeTab();
+    if (!hasHttps && tab && /^https?:\/\//.test(tab.url || '')) {
+      try {
+        hasSite = await chrome.permissions.contains({ origins: [new URL(tab.url).origin + '/*'] });
+      } catch (e) {}
+    }
+    const granted = !!(hasHttps || hasSite);
+    vBtn.textContent = granted ? 'Vision active ✓' : 'Enable Vision';
+    vBtn.classList.toggle('pri', !granted);
+    vBtn.title = granted
+      ? 'FillDesk can capture tab screenshots for your AI model'
+      : 'Grant Chrome permission so FillDesk can capture tab screenshots for Vision AI';
+    if (revBtn) revBtn.classList.toggle('hidden', !granted);
+    if (info) {
+      info.textContent = granted
+        ? 'Vision is ON — FillDesk sends a downscaled screenshot of the active job form to your local server for AI field matching and verification.'
+        : 'Vision is OFF — click Enable Vision and approve the Chrome prompt so AI can see screenshots of custom widgets and errors.';
+    }
+    return granted;
+  } catch (e) {
+    return false;
+  }
+}
+
 async function refresh() {
   const c = await bg({ type: 'get-config' });
   cfg = { server: (c && c.server) || DEFAULT_SERVER, token: (c && c.token) || '' };
   $('#server').value = cfg.server;
   $('#token').value = cfg.token;
+
+  await refreshVision();
 
   const st = await api('/api/status');
   if (!st.ok) {
@@ -68,17 +102,6 @@ async function refresh() {
     sel.appendChild(opt);
   });
   if (current && current.packet_id) sel.value = current.packet_id;
-
-  if (chrome.permissions && chrome.permissions.contains) {
-    try {
-      const hasVis = await chrome.permissions.contains({ origins: ['https://*/*', 'http://*/*'] });
-      const vBtn = $('#vision');
-      if (vBtn) {
-        vBtn.textContent = hasVis ? 'Vision active ✓' : 'Enable Vision';
-        vBtn.title = hasVis ? 'FillDesk can capture tab screenshots for your AI model' : 'Grant permission so FillDesk can capture tab screenshots for Vision AI';
-      }
-    } catch (e) {}
-  }
 
   const tab = await activeTab();
   if (tab && /^https?:/.test(tab.url || '')) {
@@ -136,11 +159,29 @@ if (visionBtn) {
   visionBtn.onclick = async () => {
     if (!chrome.permissions || !chrome.permissions.request) return;
     try {
-      const granted = await chrome.permissions.request({ origins: ['https://*/*', 'http://*/*'] });
-      visionBtn.textContent = granted ? 'Vision active ✓' : 'Enable Vision';
-      setStatus(granted ? 'Vision enabled — AI can now inspect page screenshots' : 'Vision permission not granted', granted);
+      let granted = await chrome.permissions.request({ origins: ['https://*/*', 'http://*/*'] });
+      if (!granted) {
+        granted = await chrome.permissions.request({ origins: ['https://*/*'] });
+      }
+      await bg({ type: 'notify-vision-changed' });
+      await refreshVision();
+      setStatus(granted ? 'Vision enabled — all open job tabs updated live' : 'Vision permission not granted', granted);
     } catch (e) {
       setStatus('could not request Vision permission: ' + e.message, false);
+    }
+  };
+}
+const visionRevokeBtn = $('#vision-revoke');
+if (visionRevokeBtn) {
+  visionRevokeBtn.onclick = async () => {
+    if (!chrome.permissions || !chrome.permissions.remove) return;
+    try {
+      await chrome.permissions.remove({ origins: ['https://*/*', 'http://*/*'] });
+      await bg({ type: 'notify-vision-changed' });
+      await refreshVision();
+      setStatus('Vision turned off', true);
+    } catch (e) {
+      setStatus('could not revoke Vision permission: ' + e.message, false);
     }
   };
 }

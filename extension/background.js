@@ -87,6 +87,29 @@ async function broadcast(msg, tabId) {
   return sendToAllFrames(tabId, msg, false);
 }
 
+async function hasVisionForUrl(url) {
+  if (!chrome.permissions || !chrome.permissions.contains) return false;
+  try {
+    if (await chrome.permissions.contains({ origins: ['https://*/*'] })) return true;
+    if (url && /^https?:\/\//.test(url)) {
+      const origin = new URL(url).origin + '/*';
+      if (await chrome.permissions.contains({ origins: [origin] })) return true;
+    }
+  } catch (e) {}
+  return false;
+}
+
+async function broadcastVisionStatus() {
+  try {
+    const tabs = await chrome.tabs.query({ url: ['http://*/*', 'https://*/*'] });
+    for (const t of tabs) {
+      if (t.id == null) continue;
+      const granted = await hasVisionForUrl(t.url);
+      chrome.tabs.sendMessage(t.id, { type: 'vision-updated', granted }).catch(() => {});
+    }
+  } catch (e) {}
+}
+
 chrome.runtime.onMessage.addListener((msg, sender, respond) => {
   (async () => {
     switch (msg && msg.type) {
@@ -102,7 +125,13 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
       }
       case 'open-popup': {
         const url = chrome.runtime.getURL('popup.html');
-        chrome.tabs.create({ url });
+        const existing = await chrome.tabs.query({ url });
+        if (existing && existing[0] && existing[0].id != null) {
+          await chrome.tabs.update(existing[0].id, { active: true });
+          if (existing[0].windowId != null) await chrome.windows.update(existing[0].windowId, { focused: true }).catch(() => {});
+        } else {
+          await chrome.tabs.create({ url });
+        }
         respond({ ok: true, url });
         break;
       }
@@ -127,14 +156,13 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
         break;
       }
       case 'check-vision-permission': {
-        try {
-          const granted = chrome.permissions && chrome.permissions.contains
-            ? await chrome.permissions.contains({ origins: ['https://*/*', 'http://*/*'] })
-            : false;
-          respond({ ok: true, granted: !!granted });
-        } catch (e) {
-          respond({ ok: true, granted: false });
-        }
+        const granted = await hasVisionForUrl(sender.tab && sender.tab.url);
+        respond({ ok: true, granted });
+        break;
+      }
+      case 'notify-vision-changed': {
+        await broadcastVisionStatus();
+        respond({ ok: true });
         break;
       }
       case 'capture-tab': {
@@ -186,3 +214,10 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
     chrome.tabs.sendMessage(tabId, { type: 'url_changed', url: changeInfo.url }).catch(() => {});
   }
 });
+
+if (chrome.permissions && chrome.permissions.onAdded) {
+  chrome.permissions.onAdded.addListener(() => { broadcastVisionStatus(); });
+}
+if (chrome.permissions && chrome.permissions.onRemoved) {
+  chrome.permissions.onRemoved.addListener(() => { broadcastVisionStatus(); });
+}

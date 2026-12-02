@@ -2802,6 +2802,17 @@
             respond({ ok: true });
             break;
           }
+          case 'vision-updated': {
+            const on = !!(msg && msg.granted);
+            state.visionGranted = on;
+            visionHintShown = false;
+            if (IS_TOP && ui && ui.setVision) ui.setVision(on);
+            if (IS_TOP && ui && ui.isMounted && ui.isMounted()) {
+              ui.line({ kind: on ? 'ok' : 'warn', text: on ? 'Vision ON — AI will now see page screenshots' : 'Vision OFF' });
+            }
+            respond({ ok: true });
+            break;
+          }
           case 'mount':
           case 'toggle': {
             if (IS_TOP) {
