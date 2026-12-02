@@ -1000,6 +1000,49 @@
     return nowChecked === want;
   }
 
+  function isWrapperHidden(el) {
+    let cur = el && el.parentElement;
+    for (let depth = 0; cur && cur !== document.body && depth < 5; depth++, cur = cur.parentElement) {
+      const style = window.getComputedStyle(cur);
+      if (style.display === 'none' || style.visibility === 'hidden' || cur.hidden) return true;
+    }
+    return false;
+  }
+
+  async function revealHiddenFileUploader(targetInput) {
+    if (!targetInput || isVisible(targetInput)) return false;
+    if (!isWrapperHidden(targetInput)) return false;
+    const scope = closestDeep(
+      targetInput,
+      '#resumator-resume, .form-group, .field, fieldset, [id*="resume" i], [id*="cover" i], [class*="resume" i], [class*="cover" i], [class*="upload" i]'
+    );
+    if (!scope) return false;
+
+    const explicitToggle = queryAllDeep(
+      '#resumator-choose-upload, a[id*="choose-upload" i], a[id*="switch-upload" i], button[data-source="attach" i], a[data-source="attach" i]',
+      scope
+    ).find(isVisible);
+
+    let revealEl = explicitToggle || null;
+    if (!revealEl) {
+      const links = queryAllDeep('a, button[type="button"], [role="button"]', scope).filter(isVisible);
+      const hasPastePeer = links.some((a) => /\b(paste|enter manually|type manually)\b/i.test(clean(a.textContent || '')));
+      if (hasPastePeer) {
+        revealEl = links.find((a) => {
+          const t = clean(a.textContent || '');
+          return /^(attach|upload)\b/i.test(t) && !/\b(paste|submit|apply|cancel|remove|delete)\b/i.test(t);
+        }) || null;
+      }
+    }
+
+    if (revealEl && !targetInput.checked && !isVisible(targetInput)) {
+      revealEl.click();
+      await sleep(120);
+      return isVisible(targetInput) || !isWrapperHidden(targetInput);
+    }
+    return false;
+  }
+
   async function attachFile(desc, which) {
     if (!state.snapshot || !state.snapshot.docs) return { ok: false, reason: 'no approved documents' };
     const path = which === 'cover_letter'
@@ -1021,6 +1064,10 @@
     const targetInput = (desc.el.tagName === 'INPUT' && desc.el.type === 'file')
       ? desc.el
       : (desc.el.querySelector('input[type="file"]') || desc.el.parentElement?.querySelector('input[type="file"]') || desc.el);
+
+    // Reveal two-mode collapsed uploaders (e.g. JazzHR "Attach resume or Paste resume") before assigning files
+    await revealHiddenFileUploader(targetInput);
+
     try {
       targetInput.files = dt.files;
     } catch (e) {
@@ -1042,7 +1089,17 @@
         try { targetInput.dispatchEvent(dropEvent); } catch (_) {}
       }
     }
-    return { ok: true };
+    if (isVisible(targetInput)) {
+      try { targetInput.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (_) {}
+    }
+    const attachedCount = targetInput.files ? targetInput.files.length : 0;
+    if (!attachedCount) {
+      return { ok: false, reason: 'browser cleared the file input — attach manually' };
+    }
+    if (isWrapperHidden(targetInput)) {
+      return { ok: true, warning: `attached ${name} to a hidden uploader — click "Attach" on the page to verify` };
+    }
+    return { ok: true, name };
   }
 
   // ---------------------------------------------------------------- actions
@@ -1411,8 +1468,19 @@
           if (state.settings.upload_documents === false) { results.unmatched++; continue; }
           desc.el.scrollIntoView({ block: 'center', behavior: 'smooth' });
           const r = await attachFile(desc, decision.value);
-          if (r.ok) { results.uploaded++; mark(desc.el, 'filled'); ui.line({ kind: 'ok', text: `attached ${decision.value}` }); }
-          else { results.failed.push(`${clipLabel(desc)}: ${r.reason}`); ui.line({ kind: 'bad', text: `${clipLabel(desc)} — ${r.reason}` }); }
+          if (r.ok && r.warning) {
+            results.uploaded++;
+            results.review++;
+            mark(desc.el, 'review');
+            ui.line({ kind: 'warn', text: r.warning });
+          } else if (r.ok) {
+            results.uploaded++;
+            mark(desc.el, 'filled');
+            ui.line({ kind: 'ok', text: `attached ${decision.value}${r.name ? ' (' + clip(r.name, 34) + ')' : ''}` });
+          } else {
+            results.failed.push(`${clipLabel(desc)}: ${r.reason}`);
+            ui.line({ kind: 'bad', text: `${clipLabel(desc)} — ${r.reason}` });
+          }
           await sleep(delay * 3);
           continue;
         }
