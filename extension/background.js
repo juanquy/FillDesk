@@ -124,10 +124,17 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
         break;
       }
       case 'open-popup': {
-        const url = chrome.runtime.getURL('popup.html');
-        const existing = await chrome.tabs.query({ url });
+        const base = chrome.runtime.getURL('popup.html');
+        const params = new URLSearchParams();
+        if (msg.focus === 'vision') params.set('enableVision', '1');
+        if (sender.tab && sender.tab.url && /^https?:\/\//.test(sender.tab.url)) {
+          try { params.set('origin', new URL(sender.tab.url).origin + '/*'); } catch (e) {}
+        }
+        const qs = params.toString();
+        const url = qs ? `${base}?${qs}` : base;
+        const existing = await chrome.tabs.query({ url: base + '*' });
         if (existing && existing[0] && existing[0].id != null) {
-          await chrome.tabs.update(existing[0].id, { active: true });
+          await chrome.tabs.update(existing[0].id, { active: true, url });
           if (existing[0].windowId != null) await chrome.windows.update(existing[0].windowId, { focused: true }).catch(() => {});
         } else {
           await chrome.tabs.create({ url });

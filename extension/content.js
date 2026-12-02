@@ -71,6 +71,7 @@
     snapshot: null,
     sourceMode: 'auto', // 'auto' | 'profile' | 'packet:<id>'
     packets: [],
+    fieldMemory: {},
     visionGranted: false,
     plan: [],
     running: false,
@@ -203,17 +204,25 @@
 
   // ---------------------------------------------------------------- label resolution
   const TEXT_LIMIT = 260;
-  const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim().slice(0, TEXT_LIMIT);
+  // Strip invisible zero-width / soft-hyphen chars (e.g. MUI OutlinedInput notchedOutline <legend><span>&#8203;</span></legend>)
+  const clean = (s) => String(s || '').replace(/[\u200B-\u200D\uFEFF\u00AD]+/g, '').replace(/\s+/g, ' ').trim().slice(0, TEXT_LIMIT);
+
+  function isDecorativeNode(node) {
+    if (!node || node.nodeType !== 1) return true;
+    if (node.getAttribute && node.getAttribute('aria-hidden') === 'true') return true;
+    if (node.closest && node.closest('[aria-hidden="true"], .MuiOutlinedInput-notchedOutline, [class*="notchedOutline"]')) return true;
+    return false;
+  }
 
   function textOf(el) {
-    if (!el) return '';
+    if (!el || isDecorativeNode(el)) return '';
     return clean(el.textContent || '');
   }
 
   function isGenericPlaceholder(s) {
     if (!s) return true;
     const low = clean(s).toLowerCase().replace(/\.+$/, '');
-    return /^(type here|enter text|write here|your answer|please enter|enter here|type|write|text|n\/a|na|none|select|please select|choose|search)$/i.test(low);
+    return /^(type here|enter text|write here|your answer|please enter|enter here|enter|type|write|text|n\/a|na|none|select|please select|choose|search|no file chosen)$/i.test(low);
   }
 
   function fieldQuestionTitle(el) {
@@ -258,28 +267,75 @@
     ].join(',');
 
     let container = el.closest(containerSelector);
-    if (container) {
-      const titleEl = container.querySelector(titleSelector);
-      if (titleEl && !titleEl.contains(el)) {
-        const t = clean(titleEl.textContent);
-        if (t && t.length < 240) return t;
+    if (container && !isDecorativeNode(container)) {
+      const titleEls = container.querySelectorAll(titleSelector);
+      for (const titleEl of titleEls) {
+        if (!isDecorativeNode(titleEl) && !titleEl.contains(el)) {
+          const t = clean(titleEl.textContent);
+          if (t && t.length < 240) return t;
+        }
       }
     }
 
     let curr = el.parentElement;
     for (let depth = 0; depth < 5 && curr && curr !== document.body; depth++, curr = curr.parentElement) {
-      const titleEl = curr.querySelector(titleSelector);
-      if (titleEl && !titleEl.contains(el)) {
-        const t = clean(titleEl.textContent);
-        if (t && t.length < 240) return t;
+      const titleEls = curr.querySelectorAll(titleSelector);
+      for (const titleEl of titleEls) {
+        if (!isDecorativeNode(titleEl) && !titleEl.contains(el)) {
+          const t = clean(titleEl.textContent);
+          if (t && t.length < 240) return t;
+        }
       }
       let sib = curr.previousElementSibling;
       for (let hops = 0; sib && hops < 3; hops++, sib = sib.previousElementSibling) {
-        if (sib.matches(titleSelector)) {
+        if (!isDecorativeNode(sib) && sib.matches(titleSelector)) {
           const t = clean(sib.textContent);
           if (t && t.length < 240) return t;
         }
       }
+    }
+    return '';
+  }
+
+  // Visual-geometry label fallback for Tailwind / MUI / Radix / custom React cards
+  // where labels are plain <p>/<div>/<span> elements above or left of the input.
+  function visualLabelFor(el) {
+    if (!el || !el.getBoundingClientRect) return '';
+    const rect = el.getBoundingClientRect();
+    if (rect.width < 1 && rect.height < 1) return '';
+    let scope = parentOrHost(el);
+    for (let up = 0; up < 4 && scope && scope !== document.body; up++) {
+      const inputsInScope = scope.querySelectorAll ? scope.querySelectorAll('input:not([type="hidden"]), textarea, select, [role="combobox"]').length : 0;
+      if (inputsInScope > 2 && up > 0) break;
+      const candidates = scope.querySelectorAll ? scope.querySelectorAll('label, p, span, div, h1, h2, h3, h4, h5, h6, legend, dt') : [];
+      let bestText = '';
+      let bestScore = Infinity;
+      for (const node of candidates) {
+        if (node === el || node.contains(el) || isDecorativeNode(node)) continue;
+        if (node.querySelector && node.querySelector('input, textarea, select, button')) continue;
+        const txt = clean(node.textContent || '');
+        if (!txt || txt.length < 2 || txt.length > 160) continue;
+        if (/^[×✕✗x*•·\-]+$/.test(txt) || isGenericPlaceholder(txt)) continue;
+        const nr = node.getBoundingClientRect();
+        if (nr.width < 4 || nr.height < 6) continue;
+        // Above the input (0..95px above, horizontally overlapping)
+        const dyAbove = rect.top - nr.bottom;
+        const horizOverlap = Math.min(rect.right, nr.right) - Math.max(rect.left, nr.left);
+        if (dyAbove >= -6 && dyAbove <= 95 && horizOverlap > -40) {
+          const score = Math.abs(dyAbove) + Math.abs(nr.left - rect.left) * 0.15;
+          if (score < bestScore) { bestScore = score; bestText = txt; }
+          continue;
+        }
+        // Directly to the left (0..260px left, vertically aligned)
+        const dxLeft = rect.left - nr.right;
+        const vertDiff = Math.abs((nr.top + nr.bottom) / 2 - (rect.top + rect.bottom) / 2);
+        if (dxLeft >= -4 && dxLeft <= 260 && vertDiff <= 28) {
+          const score = 40 + Math.abs(dxLeft) * 0.5 + vertDiff;
+          if (score < bestScore) { bestScore = score; bestText = txt; }
+        }
+      }
+      if (bestText) return bestText;
+      scope = parentOrHost(scope);
     }
     return '';
   }
@@ -372,17 +428,22 @@
       }
     }
     if (!bits.length || bits.every((b) => !b)) {
+      const vLbl = visualLabelFor(el);
+      if (vLbl) bits.push(vLbl);
+    }
+    if (!bits.length || bits.every((b) => !b)) {
       let parent = closestDeep(el, 'td,li,.field,.form-field,.forminator-field,.wf-field,fieldset,[class*="field-entry"],[class*="form-group"]');
       if (!parent) parent = parentOrHost(el);
       for (let depth = 0; depth < 4 && parent && parent !== document.body; depth++, parent = parentOrHost(parent)) {
+        if (isDecorativeNode(parent)) continue;
         const clone = parent.cloneNode(true);
-        const stripSelector = el.type === 'file' ? 'input,textarea,select,script,style' : 'input,textarea,select,button,script,style';
+        const stripSelector = 'input,textarea,select,button,[role="button"],svg,script,style,[aria-hidden="true"],.MuiOutlinedInput-notchedOutline';
         clone.querySelectorAll(stripSelector).forEach((n) => n.remove());
-        const t = clean(clone.textContent);
-        if (t && t.length < 160) { bits.push(t); break; }
+        const t = clean(clone.textContent).replace(/\bNo file chosen\b/ig, '').replace(/[×✕✗]+/g, '').trim();
+        if (t && t.length >= 2 && t.length < 160 && !isGenericPlaceholder(t)) { bits.push(t); break; }
       }
     }
-    const fs = closestDeep(el, 'fieldset');
+    const fs = closestDeep(el, 'fieldset:not([aria-hidden="true"]):not(.MuiOutlinedInput-notchedOutline)');
     const legend = fs ? textOf(fs.querySelector('legend')) : '';
     const heading = nearestHeading(el);
     const placeholder = el.getAttribute('placeholder') || (rootNode && rootNode.host && rootNode.host.getAttribute('placeholder')) || '';
@@ -580,7 +641,15 @@
       if (type === 'checkbox') { out.push({ el, kind: 'checkbox' }); continue; }
       if (el.tagName === 'SELECT') { out.push({ el, kind: 'select' }); continue; }
       if (el.tagName === 'TEXTAREA') { out.push({ el, kind: 'textarea' }); continue; }
-      if (el.tagName === 'INPUT') { out.push({ el, kind: 'input' }); continue; }
+      if (el.tagName === 'INPUT') {
+        // Skip decorative readonly display inputs paired with a real <input type="file"> (e.g. "No file chosen")
+        if (el.readOnly && /^(no file chosen|choose file|upload file|attach)$/i.test(clean(el.placeholder || el.value || ''))) {
+          const card = closestDeep(el, '.form-group, .field, fieldset, [class*="upload" i], [class*="file" i]') || parentOrHost(parentOrHost(el));
+          if (card && queryAllDeep('input[type="file"]', card).length > 0) continue;
+        }
+        out.push({ el, kind: 'input' });
+        continue;
+      }
       out.push({ el, kind: 'editable' });
     }
     return out;
@@ -719,9 +788,15 @@
   }
 
   // ---------------------------------------------------------------- scanning
+  function fieldSignature(desc) {
+    if (!desc) return '';
+    return M.norm(desc.testid || desc.name || desc.id || desc.groupLabel || desc.label || '').slice(0, 140);
+  }
+
   function scan() {
     const counters = {};
     const out = [];
+    const snap = state.snapshot || emptySnap();
     for (const entry of fieldElements()) {
       let cardIdx = findCardIndex(entry.el);
       const desc = describe(entry, cardIdx ?? 0);
@@ -732,19 +807,35 @@
           desc.index = cardIdx;
         }
       }
-      const probe = M.classify(desc, state.snapshot || emptySnap(), state.settings);
-      if (probe.key && /^(exp|edu|ref)\./.test(probe.key)) {
+      let decision = M.classify(desc, snap, state.settings);
+      if (decision.key && /^(exp|edu|ref)\./.test(decision.key)) {
         if (cardIdx != null) {
           desc.index = cardIdx;
         } else {
-          const bucket = probe.key.split('.')[1];
+          const bucket = decision.key.split('.')[1];
           desc.index = counters[bucket] || 0;
           counters[bucket] = desc.index + 1;
         }
-        out.push({ desc, decision: M.classify(desc, state.snapshot || emptySnap(), state.settings) });
-      } else {
-        out.push({ desc, decision: probe });
+        decision = M.classify(desc, snap, state.settings);
+      } else if (decision.action === 'skip' && decision.reason !== 'hidden' && !decision.unverified && state.fieldMemory) {
+        const sig = fieldSignature(desc);
+        const mem = sig ? state.fieldMemory[sig] : null;
+        if (mem && mem.key && M.resolveCanonical) {
+          const val = M.resolveCanonical(mem.key, snap);
+          if (val) {
+            decision = {
+              action: 'fill',
+              key: mem.key,
+              value: val,
+              confidence: 0.88,
+              method: 'field-memory',
+              review: null,
+              reason: '',
+            };
+          }
+        }
       }
+      out.push({ desc, decision });
     }
     return out;
   }
@@ -1140,15 +1231,47 @@
     });
   }
 
+  function clearVisualTags() {
+    const existing = document.querySelector('[data-filldesk-som]');
+    if (existing) existing.remove();
+  }
+
+  function paintVisualTags(targets) {
+    clearVisualTags();
+    if (!Array.isArray(targets) || !targets.length) return 0;
+    const layer = document.createElement('div');
+    layer.setAttribute('data-filldesk-som', '');
+    layer.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483646;';
+    let painted = 0;
+    for (const t of targets) {
+      const el = t && t.item && t.item.desc && t.item.desc.el;
+      if (!el || !el.getBoundingClientRect) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width < 2 || r.height < 2 || r.bottom < 0 || r.top > window.innerHeight) continue;
+      const badge = document.createElement('span');
+      badge.textContent = '#' + t.idx;
+      badge.style.cssText = `position:fixed;left:${Math.max(2, Math.round(r.left))}px;top:${Math.max(2, Math.round(r.top - 14))}px;`
+        + 'background:#e11d48;color:#fff;font:700 11px/1.2 system-ui,sans-serif;padding:1px 4px;border-radius:3px;'
+        + 'box-shadow:0 1px 3px rgba(0,0,0,.6);';
+      layer.appendChild(badge);
+      painted++;
+    }
+    if (painted > 0 && (document.documentElement || document.body)) {
+      (document.documentElement || document.body).appendChild(layer);
+    }
+    return painted;
+  }
+
   let visionHintShown = false;
-  async function optionalScreenshot() {
+  async function optionalScreenshot(somTargets = null) {
     if (!IS_TOP) return null;
     const panel = document.querySelector('[data-filldesk-panel]');
     const prevVis = panel ? panel.style.visibility : '';
     try {
+      if (somTargets && somTargets.length) paintVisualTags(somTargets);
       if (panel) {
         panel.style.visibility = 'hidden';
-        await sleep(40);
+        await sleep(45);
       }
       const cap = await send({ type: 'capture-tab' });
       if (cap && cap.ok && cap.dataUrl) {
@@ -1168,6 +1291,7 @@
       }
     } catch (e) { /* vision capture optional */ }
     finally {
+      clearVisualTags();
       if (panel) panel.style.visibility = prevVis;
     }
     return null;
@@ -1231,9 +1355,57 @@
       targets.push({ idx, item });
     }
     if (!targets.length) return 0;
+    const inViewport = (t) => {
+      const el = t && t.item && t.item.desc && t.item.desc.el;
+      if (!el || !el.getBoundingClientRect) return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 1 && r.height > 1 && r.bottom > 0 && r.top < window.innerHeight;
+    };
+
+    const memoryToSave = [];
+    const applyMappings = (chunk, mappings) => {
+      let count = 0;
+      for (const { idx, item } of chunk) {
+        const m = mappings[String(idx)];
+        if (!m) continue;
+        if (m.action === 'skip') {
+          item.decision = {
+            action: 'skip',
+            key: item.decision.key,
+            value: '',
+            confidence: m.confidence || 0.9,
+            reason: 'skipped by AI analyzer',
+          };
+          mark(item.desc.el, 'manual');
+          count++;
+        } else if (m.action === 'fill' && m.value) {
+          const wasSkip = item.decision.action !== 'fill';
+          item.decision = {
+            action: 'fill',
+            key: m.canonical_key || ('ai:' + clipLabel(item.desc)),
+            value: String(m.value),
+            confidence: m.confidence || 0.85,
+            method: 'ai-analyzer',
+            review: wasSkip ? 'ai_mapped' : (item.decision.review || null),
+            reason: '',
+          };
+          mark(item.desc.el, item.decision.review ? 'review' : 'planned');
+          count++;
+          if (m.canonical_key) {
+            const sig = fieldSignature(item.desc);
+            if (sig) {
+              state.fieldMemory[sig] = { key: m.canonical_key, label: clipLabel(item.desc) };
+              memoryToSave.push({ sig, key: m.canonical_key, label: clipLabel(item.desc) });
+            }
+          }
+        }
+      }
+      return count;
+    };
+
     try {
-      const screenshot = await optionalScreenshot();
-      ui.line({ kind: 'ok', text: `AI analyzing ${targets.length} field(s)${screenshot ? ' (with Vision)' : ''}…` });
+      const screenshot = await optionalScreenshot(targets.filter(inViewport));
+      ui.line({ kind: 'ok', text: `AI analyzing ${targets.length} field(s)${screenshot ? ' (with Set-of-Mark Vision)' : ''}…` });
       const BATCH_SIZE = 35;
       let updated = 0;
       for (let start = 0; start < targets.length; start += BATCH_SIZE) {
@@ -1253,35 +1425,49 @@
             fields: payloadFields,
           },
         });
-        const mappings = (res && res.mappings) || {};
-        for (const { idx, item } of chunk) {
-          const m = mappings[String(idx)];
-          if (!m) continue;
-          if (m.action === 'skip') {
-            item.decision = {
-              action: 'skip',
-              key: item.decision.key,
-              value: '',
-              confidence: m.confidence || 0.9,
-              reason: 'skipped by AI analyzer',
-            };
-            mark(item.desc.el, 'manual');
-            updated++;
-          } else if (m.action === 'fill' && m.value) {
-            const wasSkip = item.decision.action !== 'fill';
-            item.decision = {
-              action: 'fill',
-              key: 'ai:' + clipLabel(item.desc),
-              value: String(m.value),
-              confidence: m.confidence || 0.85,
-              method: 'ai-analyzer',
-              review: wasSkip ? 'ai_mapped' : (item.decision.review || null),
-              reason: '',
-            };
-            mark(item.desc.el, item.decision.review ? 'review' : 'planned');
-            updated++;
+        updated += applyMappings(chunk, (res && res.mappings) || {});
+      }
+
+      // Below-the-fold multi-viewport Vision tiles (up to 2 extra scrolls) when unrecognized fields remain
+      if (IS_TOP && screenshot) {
+        const origScrollY = window.scrollY;
+        const alreadyTried = new Set(targets.filter(inViewport).map((t) => t.idx));
+        try {
+          for (let tile = 0; tile < 2; tile++) {
+            const remaining = targets.filter((t) => t.item.decision.action === 'skip' && !alreadyTried.has(t.idx));
+            if (!remaining.length) break;
+            const anchorEl = remaining[0].item.desc.el;
+            if (!anchorEl || !anchorEl.scrollIntoView) break;
+            anchorEl.scrollIntoView({ block: 'center', behavior: 'instant' });
+            await sleep(160);
+            const tileTargets = remaining.filter(inViewport);
+            if (!tileTargets.length) break;
+            tileTargets.forEach((t) => alreadyTried.add(t.idx));
+            const tileShot = await optionalScreenshot(tileTargets);
+            if (!tileShot) break;
+            ui.line({ kind: 'ok', text: `Vision scanning ${tileTargets.length} below-the-fold field(s)…` });
+            const tileRes = await api('/api/autofill/analyze_page', {
+              method: 'POST',
+              body: {
+                url: location.href,
+                title: document.title || '',
+                job_id: storageGet('filldesk_last_job') || '',
+                screenshot: tileShot,
+                fields: tileTargets.map(({ idx, item }) => serializeFieldForAI(idx, item)),
+              },
+            });
+            updated += applyMappings(tileTargets, (tileRes && tileRes.mappings) || {});
           }
+        } finally {
+          window.scrollTo({ top: origScrollY, behavior: 'instant' });
         }
+      }
+
+      if (memoryToSave.length) {
+        api('/api/autofill/field_memory', {
+          method: 'POST',
+          body: { host: location.hostname, mappings: memoryToSave },
+        }).catch(() => {});
       }
       if (updated > 0) {
         ui.line({ kind: 'ok', text: `AI analyzer verified/updated ${updated} field(s)` });
@@ -1310,8 +1496,8 @@
     }
     if (!attention.length) return 0;
     try {
-      const screenshot = await optionalScreenshot();
-      ui.line({ kind: 'ok', text: `verifying ${attention.length} field(s)${screenshot ? ' with Vision' : ' via DOM'}…` });
+      const screenshot = await optionalScreenshot(attention);
+      ui.line({ kind: 'ok', text: `verifying ${attention.length} field(s)${screenshot ? ' with Set-of-Mark Vision' : ' via DOM'}…` });
       const payloadFields = attention.slice(0, 25).map(({ idx, item, curVal, errText }) =>
         serializeFieldForAI(idx, item, { current_value: curVal, error_text: errText })
       );
@@ -1717,9 +1903,11 @@
   }
 
   const learnedSignatures = new Set();
+  const trustedEditedEls = new Set();
   let learnInFlight = false;
+  let autoLearnTimer = null;
 
-  function collectManualEntries(allowShortLabels = false) {
+  function collectManualEntries(allowShortLabels = false, onlyElements = null) {
     const planByEl = new Map();
     for (const item of (state.plan || [])) {
       if (item && item.desc && item.desc.el) planByEl.set(item.desc.el, item);
@@ -1729,6 +1917,10 @@
     for (const entry of fieldElements()) {
       const el = entry.el;
       if (!el || !el.isConnected || seenEls.has(el)) continue;
+      if (onlyElements) {
+        const groupMatch = entry.group && entry.group.some((g) => onlyElements.has(g));
+        if (!onlyElements.has(el) && !groupMatch) continue;
+      }
       seenEls.add(el);
       const planned = planByEl.get(el);
       const desc = planned ? planned.desc : describe(entry);
@@ -1754,9 +1946,33 @@
     return entries;
   }
 
+  function onTrustedUserInput(e) {
+    if (!e || !e.isTrusted || !IS_TOP || state.running) return;
+    if (!looksLikeApplication()) return;
+    const target = e.target;
+    if (!target || target.nodeType !== 1 || closestDeep(target, '[data-filldesk-panel]')) return;
+    const type = (target.type || '').toLowerCase();
+    if (type === 'password' || type === 'file' || type === 'hidden') return;
+    trustedEditedEls.add(target);
+    if (autoLearnTimer) clearTimeout(autoLearnTimer);
+    autoLearnTimer = setTimeout(() => {
+      if (!IS_TOP || state.running || !looksLikeApplication()) return;
+      const pending = collectManualEntries(true, trustedEditedEls).filter(
+        (en) => !learnedSignatures.has(`${en.label}\u0000${en.value}`)
+      );
+      if (!pending.length) return;
+      if (state.settings && state.settings.auto_learn) {
+        captureManualAnswers({ manual: false, useVision: state.visionGranted, onlyElements: trustedEditedEls }).catch(() => {});
+      } else if (ui && ui.showLearnPrompt) {
+        ui.showLearnPrompt(pending.length);
+      }
+    }, 1800);
+  }
+
   async function captureManualAnswers(opts = {}) {
     const manual = !!(opts && opts.manual);
     const useVision = opts && opts.useVision !== undefined ? !!opts.useVision : true;
+    const onlyElements = opts && opts.onlyElements ? opts.onlyElements : null;
     if (!state.token || learnInFlight) return 0;
     // Strict guardrail: NEVER harvest answers on non-application sites (Gmail, Search, ChatGPT, social feeds)
     if (!looksLikeApplication()) {
@@ -1765,8 +1981,8 @@
     }
     learnInFlight = true;
     try {
-      let entries = collectManualEntries(useVision);
-      if (IS_TOP) {
+      let entries = collectManualEntries(useVision, onlyElements);
+      if (IS_TOP && !onlyElements) {
         try {
           const frameRes = await send({ type: 'broadcast-external', msg: { type: 'extract-filled', allowShortLabels: useVision } });
           if (frameRes && Array.isArray(frameRes.results)) {
@@ -1801,6 +2017,8 @@
         },
       });
       for (const e of fresh) learnedSignatures.add(`${e.label}\u0000${e.value}`);
+      if (onlyElements) onlyElements.clear();
+      if (ui && ui.hideLearnPrompt) ui.hideLearnPrompt();
       if (res && res.error) {
         ui.line({ kind: 'warn', text: `Learn Q&A could not analyze this page (${res.error}) — nothing was saved` });
         return 0;
@@ -2212,6 +2430,10 @@
       .bar{height:4px;background:#202735}
       .bar>i{display:block;height:100%;width:0;background:#5b8cff;transition:width .18s}
       .statbar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 12px;background:#151b24;border-top:1px solid #1e2633;border-bottom:1px solid #1e2633}
+      .learnbar{display:none;align-items:center;gap:8px;padding:7px 12px;background:#172638;border-bottom:1px solid #2b4566;color:#d6e6ff;font-size:12px}
+      .learnbar.show{display:flex}
+      .learnbar span{flex:1}
+      .learnbar .btn{padding:4px 8px;font-size:11.5px}
       .sub{color:#cdd6e3;font-size:12px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
       .legend{display:flex;gap:10px;color:#93a0b5;font-size:11.5px;flex:none}
       .legend i{display:inline-block;width:7px;height:7px;border-radius:2px;margin-right:4px}
@@ -2289,6 +2511,11 @@
               <span><i style="background:#e6a23c"></i>verify</span>
               <span><i style="background:#ef5f5f"></i>manual</span>
             </div>
+          </div>
+          <div class="learnbar" id="fd-learn-bar">
+            <span id="fd-learn-msg">✦ Save new answer(s) to Answer Bank?</span>
+            <button class="btn pri" id="fd-learn-save" type="button">Save</button>
+            <button class="mini" id="fd-learn-dismiss" type="button" title="Dismiss">✕</button>
           </div>
           <div class="rev" id="fd-rev" style="display:none">
             <div class="revq" id="fd-revq">field 1 of 1</div>
@@ -2451,7 +2678,9 @@
       $('fd-learn').onclick = () => captureManualAnswers({ manual: true, useVision: true });
       $('fd-next').onclick = () => stepNext();
       $('fd-settings').onclick = () => chrome.runtime.sendMessage({ type: 'open-popup' });
-      $('fd-vision').onclick = () => chrome.runtime.sendMessage({ type: 'open-popup' });
+      $('fd-vision').onclick = () => chrome.runtime.sendMessage({ type: 'open-popup', focus: 'vision' });
+      $('fd-learn-save').onclick = () => captureManualAnswers({ manual: true, useVision: true, onlyElements: trustedEditedEls });
+      $('fd-learn-dismiss').onclick = () => { trustedEditedEls.clear(); ui.hideLearnPrompt(); };
       $('fd-source').onchange = async () => {
         const v = $('fd-source').value;
         state.sourceMode = v;
@@ -2662,6 +2891,16 @@
         btn.textContent = 'Build packet';
       },
       setStatus(text) { headEl.textContent = text; },
+      showLearnPrompt(n) {
+        const bar = root.querySelector('#fd-learn-bar');
+        const msg = root.querySelector('#fd-learn-msg');
+        if (msg) msg.textContent = `✦ You answered ${n} new question${n === 1 ? '' : 's'} — save to Answer Bank?`;
+        if (bar) bar.classList.add('show');
+      },
+      hideLearnPrompt() {
+        const bar = root.querySelector('#fd-learn-bar');
+        if (bar) bar.classList.remove('show');
+      },
     };
   })();
 
@@ -2761,6 +3000,8 @@
       ui.setHeader(`${st.llm.provider === 'none' ? 'rule-based' : st.llm.provider} · ${st.jobs} saved`, true);
       const settings = await api('/api/settings').catch(() => null);
       if (settings && settings.autofill) state.settings = { ...state.settings, ...settings.autofill };
+      const fm = await api('/api/autofill/field_memory?host=' + encodeURIComponent(location.hostname)).catch(() => null);
+      if (fm && fm.mappings) state.fieldMemory = fm.mappings;
       await refreshSources();
       if (fieldElements().length > 0) {
         preview().catch(() => {});
@@ -2859,6 +3100,8 @@
 
     window.addEventListener('popstate', () => { lastHref = location.href; handleNavigation(); });
     window.addEventListener('hashchange', () => { lastHref = location.href; handleNavigation(); });
+    document.addEventListener('input', onTrustedUserInput, { capture: true, passive: true });
+    document.addEventListener('change', onTrustedUserInput, { capture: true, passive: true });
     document.addEventListener('click', (e) => {
       const btn = e.target && e.target.closest && e.target.closest('a, button, [role="button"], [role="link"], [role="tab"], input[type="submit"], input[type="button"]');
       if (btn && !closestDeep(btn, '[data-filldesk-panel]')) {

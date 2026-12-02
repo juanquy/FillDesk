@@ -1046,3 +1046,16 @@ test('Paycom fields: Legal Name, split Start/End Date Day, Referral Source, Supe
   assert.equal(rPayRate.key, 'review.salary');
   assert.equal(rPayRate.value, '$185,000');
 });
+
+test('MUI zero-width spaces are stripped, generic PDF/DOCX file input classifies as resume, and resolveCanonical works', () => {
+  assert.equal(M.norm('\u200b'), '');
+  assert.equal(M.norm('\u200bPhone*\uFEFF'), 'phone*');
+
+  const rFile = M.classify(f({ label: 'Accepted file types: PDF, DOC, DOCX', type: 'file', tag: 'input' }), SNAP, {});
+  assert.equal(rFile.action, 'upload');
+  assert.equal(rFile.value, 'resume');
+
+  assert.equal(M.resolveCanonical('identity.phone', SNAP), SNAP.identity.phone);
+  assert.equal(M.resolveCanonical('address.country', SNAP), 'United States');
+  assert.equal(M.resolveCanonical('links.linkedin', SNAP), SNAP.links.linkedin);
+});

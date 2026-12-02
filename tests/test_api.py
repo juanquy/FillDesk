@@ -1610,6 +1610,47 @@ class GeneratedProseIsScrubbed(unittest.TestCase):
         self.assertIn("elapsed_ms", data)
         self.assertTrue(str(mock_complete.call_args.kwargs.get("image_data_url") or "").startswith("data:image/png;base64,"))
 
+    def test_analyze_page_keeps_unlabeled_fields_with_vision_and_returns_canonical_key(self):
+        from unittest.mock import patch
+        fields = [
+            {"id": 6, "label": "\u200b", "type": "text", "tag": "input", "placeholder": "Enter"},
+            {"id": 7, "label": "", "type": "select", "tag": "select", "options": ["United States", "Canada"]},
+        ]
+        with patch("server.llm.status", return_value={"usable": True, "model": "mock-vision"}), \
+             patch("server.llm.complete", return_value={"mappings": [
+                 {"id": 6, "action": "fill", "value": "555-0100", "canonical_key": "identity.phone", "confidence": 0.92},
+                 {"id": 7, "action": "fill", "value": "United States", "canonical_key": "address.country", "confidence": 0.95},
+             ]}) as mock_complete:
+            code, data = call("POST", "/api/autofill/analyze_page", {
+                "title": "Forward Deployed Engineer",
+                "screenshot": "data:image/jpeg;base64,ZmFrZQ==",
+                "fields": fields,
+            })
+        self.assertEqual(code, 200)
+        mappings = data.get("mappings") or {}
+        self.assertEqual(mappings["6"]["value"], "555-0100")
+        self.assertEqual(mappings["6"]["canonical_key"], "identity.phone")
+        self.assertEqual(mappings["7"]["canonical_key"], "address.country")
+        sent_user = json.loads(mock_complete.call_args.args[1])
+        self.assertEqual(len(sent_user["fields"]), 2)
+        self.assertIn("#6", sent_user["fields"][0]["label"])
+
+    def test_field_memory_get_and_post_stores_only_safe_canonical_keys(self):
+        code, res = call("POST", "/api/autofill/field_memory", {
+            "host": "talent.fullstack.com",
+            "mappings": [
+                {"sig": "phone_input_1", "key": "identity.phone", "label": "Phone"},
+                {"sig": "bad_sig", "key": "evil.injection;drop", "label": "Bad"},
+            ],
+        })
+        self.assertEqual(code, 200, res)
+        self.assertEqual(res.get("saved"), 1)
+        code2, got = call("GET", "/api/autofill/field_memory?host=talent.fullstack.com")
+        self.assertEqual(code2, 200, got)
+        self.assertIn("phone_input_1", got.get("mappings") or {})
+        self.assertEqual(got["mappings"]["phone_input_1"]["key"], "identity.phone")
+        self.assertNotIn("bad_sig", got.get("mappings") or {})
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

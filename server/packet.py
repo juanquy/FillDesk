@@ -1218,6 +1218,11 @@ ANALYZE_PAGE_SYSTEM = """You are FillDesk's intelligent full-page job applicatio
 Given a candidate's verified Master Profile, the job posting, all visible form fields on the current page (with their types, placeholders, dropdown/radio options, and sections), and optionally a screenshot of the page:
 Analyze the ENTIRE form holistically and return the exact value to fill for each field ID, or "skip".
 
+Visual Set-of-Mark grounding:
+- When a screenshot is attached, inputs in the current viewport may have red `#id` badges painted on their top-left corner matching the numeric `id` in `fields`.
+- If a field's DOM `label` is empty or says "(see #id badge in screenshot)", read the visual label directly above or beside badge `#id` in the screenshot to identify what the field is asking for.
+- Optionally include `canonical_key` (e.g. "identity.phone", "identity.email", "address.country", "address.city", "links.portfolio", "links.linkedin", "misc.how_heard", "exp.company", "exp.title") when a field maps cleanly to a standard profile fact so FillDesk remembers it on this site.
+
 Strict rules:
 1. NEVER invent credentials, salaries/wages, dates, employers, phone numbers, or legal attestations not supported by the profile.
 2. NEVER answer protected-class (race, gender, veteran, disability), criminal background, age/DOB, SSN, or legal signature/attestation fields — return "skip".
@@ -1227,16 +1232,26 @@ Strict rules:
 6. If a field has `options`, `value` MUST match one of the provided option strings.
 7. For open-ended screening questions, write a concise, honest, tailored answer grounded strictly in the candidate's profile and the job posting.
 8. Return ONLY valid JSON:
-{"mappings": [{"id": 0, "action": "fill", "value": "...", "confidence": 0.95}, {"id": 1, "action": "skip"}]}"""
+{"mappings": [{"id": 0, "action": "fill", "value": "...", "canonical_key": "identity.phone", "confidence": 0.95}, {"id": 1, "action": "skip"}]}"""
 
 
-def _build_llm_field_context(fields: list[dict], profile: dict, job: dict | None = None) -> tuple[list[dict], dict, dict]:
+_ZERO_WIDTH_RX = re.compile(r"[\u200b-\u200d\ufeff\u00ad]+")
+
+
+def _build_llm_field_context(
+    fields: list[dict],
+    profile: dict,
+    job: dict | None = None,
+    has_image: bool = False,
+) -> tuple[list[dict], dict, dict]:
     safe_fields = []
     for f in fields[:40]:
-        label = str(f.get("label") or "").strip()
-        section = str(f.get("section") or "").strip()
+        label = _ZERO_WIDTH_RX.sub("", str(f.get("label") or "")).strip()
+        section = _ZERO_WIDTH_RX.sub("", str(f.get("section") or "")).strip()
         if not label:
-            continue
+            if not has_image:
+                continue
+            label = f"(see #{f.get('id')} badge in screenshot)"
         if sensitive.blocked_reason(f"{label} {section}"):
             continue
         item = {
@@ -1244,7 +1259,7 @@ def _build_llm_field_context(fields: list[dict], profile: dict, job: dict | None
             "label": label[:240],
             "type": f.get("type") or "text",
             "tag": f.get("tag") or "input",
-            "placeholder": str(f.get("placeholder") or "")[:120],
+            "placeholder": _ZERO_WIDTH_RX.sub("", str(f.get("placeholder") or "")).strip()[:120],
             "section": section[:120],
             "required": bool(f.get("required")),
             "options": [str(o)[:100] for o in (f.get("options") or [])[:40]],
@@ -1307,7 +1322,9 @@ def analyze_page_fields(
     """Use the configured LLM (with optional page screenshot) to analyze all visible fields together."""
     if not fields or not llm.status().get("usable"):
         return {}
-    safe_fields, profile_summary, job_summary = _build_llm_field_context(fields, profile, job)
+    safe_fields, profile_summary, job_summary = _build_llm_field_context(
+        fields, profile, job, has_image=bool(image_data_url)
+    )
     if not safe_fields:
         return {}
 
@@ -1349,11 +1366,15 @@ def analyze_page_fields(
         val = str(item.get("value") or "").strip()
         if not val or NEEDS_INPUT_MARK in val.lower():
             continue
-        out[str(fid)] = {
+        entry: dict[str, Any] = {
             "action": "fill",
             "value": val,
             "confidence": float(item.get("confidence") or 0.85),
         }
+        ckey = str(item.get("canonical_key") or "").strip()
+        if ckey and store._SAFE_CANONICAL_KEY_RX.match(ckey):
+            entry["canonical_key"] = ckey
+        out[str(fid)] = entry
     return out
 
 
@@ -1552,7 +1573,9 @@ def verify_filled_page(
     """Inspect post-fill empty/error fields (with optional screenshot) and propose grounded corrections."""
     if not fields or not llm.status().get("usable"):
         return {}
-    safe_fields, profile_summary, job_summary = _build_llm_field_context(fields[:25], profile, job)
+    safe_fields, profile_summary, job_summary = _build_llm_field_context(
+        fields[:25], profile, job, has_image=bool(image_data_url)
+    )
     if not safe_fields:
         return {}
 

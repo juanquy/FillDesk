@@ -69,6 +69,7 @@ JOBS_DIR = DATA_DIR / "jobs"
 PACKETS_DIR = DATA_DIR / "packets"
 FILES_DIR = DATA_DIR / "files"
 EVENTS_FILE = DATA_DIR / "events.jsonl"
+FIELD_MEMORY_FILE = DATA_DIR / "field_memory.json"
 BACKUP_DIR = DATA_DIR / "backups"   # copies of records before they are replaced or removed
 
 DEFAULT_PORT = int(os.environ.get("FILLDESK_PORT", "8756"))
@@ -147,6 +148,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
         "refuse_blocked_fields": True,
         "autofill_work_auth": True,    # auto-fill citizenship & work authorization from profile
         "autofill_eeoc": True,         # auto-fill voluntary self-identification (race, gender, veteran, disability)
+        "auto_learn": False,           # auto-save trusted manual Q&A answers on job sites without asking
     },
     "packets": {
         "tailor_resume": True,

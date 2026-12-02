@@ -507,3 +507,61 @@ def event_stats() -> dict:
             slot["unmatched"] += int(rec.get("unmatched", 0))
             slot["blocked"] += int(rec.get("blocked", 0))
     return {"total": total, "by_event": by_event, "by_host": by_host, "filled": filled, "unmatched": unfilled, "blocked": blocked}
+
+
+# --------------------------------------------------------------------------- per-ATS structural field memory
+
+_SAFE_CANONICAL_KEY_RX = re.compile(
+    r"^(?:identity|address|links|exp|edu|ref|review|misc|doc)\.[a-z0-9_]+$|^(?:skills|summary|languages|certifications)$"
+)
+
+
+def _read_field_memory() -> dict[str, dict[str, dict]]:
+    if not config.FIELD_MEMORY_FILE.exists():
+        return {}
+    try:
+        data = json.loads(config.FIELD_MEMORY_FILE.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (ValueError, OSError):
+        return {}
+
+
+def load_field_memory(host: str = "") -> dict[str, dict]:
+    """Return learned non-PII structural field mappings for one host (or all hosts if blank)."""
+    all_mem = _read_field_memory()
+    h = (host or "").strip().lower()
+    if not h:
+        return all_mem
+    return dict(all_mem.get(h) or {})
+
+
+def save_field_memory(host: str, mappings: list[dict]) -> int:
+    """Persist structural field mappings ({sig -> canonical_key}) for an ATS host. Never stores PII values."""
+    h = (host or "").strip().lower()
+    if not h or not isinstance(mappings, list):
+        return 0
+    all_mem = _read_field_memory()
+    bucket = dict(all_mem.get(h) or {})
+    saved = 0
+    ts = now()
+    for item in mappings[:40]:
+        if not isinstance(item, dict):
+            continue
+        sig = re.sub(r"\s+", " ", str(item.get("sig") or "").strip().lower())[:160]
+        ckey = str(item.get("key") or "").strip()
+        if not sig or len(sig) < 2 or not _SAFE_CANONICAL_KEY_RX.match(ckey):
+            continue
+        bucket[sig] = {"key": ckey, "label": str(item.get("label") or "")[:120], "updated_at": ts}
+        saved += 1
+    if not saved:
+        return 0
+    if len(bucket) > 80:
+        ordered = sorted(bucket.items(), key=lambda kv: kv[1].get("updated_at", ""), reverse=True)[:80]
+        bucket = dict(ordered)
+    all_mem[h] = bucket
+    if len(all_mem) > 200:
+        keys = list(all_mem.keys())[-200:]
+        all_mem = {k: all_mem[k] for k in keys}
+    config.ensure_dirs()
+    _write_json(config.FIELD_MEMORY_FILE, all_mem)
+    return saved

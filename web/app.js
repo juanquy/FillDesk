@@ -955,6 +955,8 @@ async function loadSettings() {
   if (workAuthBox) workAuthBox.checked = s.autofill.autofill_work_auth !== false;
   const eeocBox = $('#s-eeoc');
   if (eeocBox) eeocBox.checked = s.autofill.autofill_eeoc !== false;
+  const autoLearnBox = $('#s-autolearn');
+  if (autoLearnBox) autoLearnBox.checked = !!s.autofill.auto_learn;
   $('#s-delay').value = s.autofill.visible_delay_ms;
   $('#s-tailor').checked = s.packets.tailor_resume;
   $('#s-letter').checked = s.packets.write_cover_letter;
@@ -986,6 +988,7 @@ $('#s-save').onclick = async () => {
       upload_documents: $('#s-upload').checked, refuse_blocked_fields: true,
       autofill_work_auth: $('#s-workauth') ? $('#s-workauth').checked : true,
       autofill_eeoc: $('#s-eeoc') ? $('#s-eeoc').checked : true,
+      auto_learn: $('#s-autolearn') ? $('#s-autolearn').checked : false,
       visible_delay_ms: parseInt($('#s-delay').value || '260', 10),
     },
     packets: { tailor_resume: $('#s-tailor').checked, write_cover_letter: $('#s-letter').checked, resume_pages: parseInt($('#s-pages').value || '1', 10) },

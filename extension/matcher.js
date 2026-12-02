@@ -12,7 +12,7 @@
   'use strict';
 
   // ------------------------------------------------------------------ utils
-  const norm = (s) => String(s == null ? '' : s).toLowerCase().replace(/[_\-.]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const norm = (s) => String(s == null ? '' : s).replace(/[\u200B-\u200D\uFEFF\u00AD]+/g, '').toLowerCase().replace(/[_\-.]+/g, ' ').replace(/\s+/g, ' ').trim();
   const key = (s) => norm(String(s == null ? '' : s).replace(/[^a-zA-Z0-9]+/g, ' '));
   const clip = (s, n) => { s = String(s == null ? '' : s); return s.length > n ? s.slice(0, n) + '…' : s; };
 
@@ -952,8 +952,10 @@
         if (hit) { chosen = rule; ruleAutocomplete = rule.autocomplete && field.autocomplete && rule.autocomplete.indexOf(field.autocomplete) >= 0; break; }
       }
     }
-    if (!chosen && field.isDedicatedUploadStep && (field.type === 'file' || field.tag === 'file')) {
-      chosen = { key: 'doc.resume', types: ['file', 'textarea'] };
+    if (!chosen && (field.type === 'file' || field.tag === 'file')) {
+      if (field.isDedicatedUploadStep || (/\b(pdf|docx?|rtf|file|upload|attach|choose)\b/i.test(n) && !/\b(cover|transcript|portfolio|photo|avatar|headshot|signature)\b/i.test(n))) {
+        chosen = { key: 'doc.resume', types: ['file', 'textarea'] };
+      }
     }
 
     if (chosen) {
@@ -1238,10 +1240,43 @@
     return /^(next|continue|next step|next page|save and continue|save & continue|forward|›|>)$/i.test(t);
   }
 
+  function resolveCanonical(canonicalKey, snap) {
+    if (!canonicalKey || !snap) return '';
+    if (canonicalKey.startsWith('address.')) {
+      const sub = canonicalKey.slice(8);
+      const addr = (snap.address && typeof snap.address === 'object') ? snap.address : {};
+      const loc = splitLocation(resolve('identity.location', snap));
+      if (sub === 'line1') return addr.line1 || addr.address_line1 || resolve('identity.address', snap) || '';
+      if (sub === 'line2') return addr.line2 || addr.address_line2 || '';
+      if (sub === 'city') return addr.city || resolve(canonicalKey, snap) || loc.city || '';
+      if (sub === 'state') return addr.state || resolve(canonicalKey, snap) || loc.state || '';
+      if (sub === 'postal') return addr.postal_code || addr.postal || resolve(canonicalKey, snap) || '';
+      if (sub === 'country') {
+        const c = addr.country || resolve(canonicalKey, snap) || loc.country || '';
+        return (!c || /^[A-Z]{2}$/.test(c.trim())) ? 'United States' : c;
+      }
+    }
+    if (canonicalKey === 'misc.how_heard') return (snap.preferences && snap.preferences.how_heard) || resolve('misc.how_heard', snap) || '';
+    if (canonicalKey === 'skills') return (snap.skills || []).join(', ');
+    if (canonicalKey.startsWith('exp.')) {
+      const sub = canonicalKey.slice(4);
+      const e = (snap.experience || [])[0] || {};
+      if (sub === 'description') return (e.bullets && e.bullets.length) ? e.bullets.map((b) => '• ' + b).join('\n') : (e.description || '');
+      return String(e[sub] || '');
+    }
+    if (canonicalKey.startsWith('edu.')) {
+      const sub = canonicalKey.slice(4);
+      const e = (snap.education || [])[0] || {};
+      return String(e[sub] || '');
+    }
+    if (canonicalKey.startsWith('review.')) return answerForKey(canonicalKey, snap);
+    return resolve(canonicalKey, snap);
+  }
+
   root.FILLDESK_MATCHER = {
     norm, key, signal, classify, matchAnswer, matchOption, normalizeOption, booleanFor,
     formatDate, parseDate, datePrecision, dateHintFor, looksLikeDate, looksLikeQuestion,
-    employmentContext, educationContext,
+    employmentContext, educationContext, resolveCanonical,
     splitLocation, digits, isSubmitText, isNextText, intentOf, BLOCKED, REVIEW, RULES, INTENTS, overlap,
     getWorkAuthInfo, classifyWorkAuth, classifyEEOC, isProficiencyOptions, rateSkillExperience,
   };

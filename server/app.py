@@ -753,6 +753,21 @@ def r_autofill_learn_answers(api: Api):
     return ok(res)
 
 
+@route("GET", "/api/autofill/field_memory")
+def r_autofill_field_memory_get(api: Api):
+    host = (api.q("host") or "").strip().lower()
+    return ok({"host": host, "mappings": store.load_field_memory(host)})
+
+
+@route("POST", "/api/autofill/field_memory")
+def r_autofill_field_memory_post(api: Api):
+    body = api.json() or {}
+    host = str(body.get("host") or "").strip().lower()
+    mappings = body.get("mappings") or []
+    saved = store.save_field_memory(host, mappings)
+    return ok({"saved": saved, "host": host})
+
+
 @route("GET", "/api/autofill/latest")
 def r_autofill_latest(api: Api):
     packets = [p for p in store.list_packets() if p.get("approved")]
