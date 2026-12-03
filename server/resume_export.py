@@ -11,7 +11,11 @@ import datetime as _dt
 import html as _html
 import io
 import re
+import shutil
+import subprocess
+import textwrap
 import zipfile
+import zlib
 from typing import Any
 
 _STOPWORDS = set(
@@ -238,6 +242,187 @@ def to_docx(md: str, title: str = "Resume") -> bytes:
         )
         zf.writestr("docProps/core.xml", core)
     return buf.getvalue()
+
+
+# --------------------------------------------------------------------------- PDF (Typst + zero-dependency fallback)
+
+def _pdf_safe_text(s: str) -> str:
+    """Normalize Unicode punctuation to clean WinAnsi/ASCII and escape PDF literal string chars."""
+    repl = {
+        "\u2014": " -- ", "\u2013": "-", "\u2018": "'", "\u2019": "'",
+        "\u201c": '"', "\u201d": '"', "\u2022": "*", "\u00a0": " ",
+        "\u2026": "...", "\u2192": "->",
+    }
+    out = re.sub(r"\*\*([^*]+)\*\*|__([^_]+)__|\*([^*]+)\*|`([^`]+)`", lambda m: next(g for g in m.groups() if g is not None), s or "")
+    for k, v in repl.items():
+        out = out.replace(k, v)
+    out = out.encode("latin-1", "replace").decode("latin-1")
+    return out.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+
+
+def _typst_escape(s: str) -> str:
+    out = re.sub(r"\*\*([^*]+)\*\*|__([^_]+)__|\*([^*]+)\*|`([^`]+)`", lambda m: next(g for g in m.groups() if g is not None), s or "")
+    return re.sub(r'([\\#$*_<@`~])', r'\\\1', out)
+
+
+def _to_typst_pdf(md: str, title: str = "Resume") -> bytes | None:
+    exe = shutil.which("typst")
+    if not exe:
+        return None
+    blocks = parse_markdown(md)
+    lines = [
+        '#set page(paper: "us-letter", margin: (x: 0.6in, y: 0.55in))',
+        '#set text(font: ("Liberation Sans", "DejaVu Sans", "Arial", "Helvetica"), size: 10pt, fill: rgb("#16181c"))',
+        '#set par(leading: 0.58em, spacing: 0.5em)',
+    ]
+    for b in blocks:
+        t = b["type"]
+        if t == "heading":
+            lvl = b["level"]
+            txt = _typst_escape(b["text"])
+            if lvl == 1:
+                lines.append(f'#text(size: 17pt, weight: "bold")[{txt}]')
+                lines.append('#v(-0.2em)')
+            elif lvl == 2:
+                lines.append('#v(0.45em)')
+                lines.append(f'#text(size: 10.5pt, weight: "bold", fill: rgb("#1f2937"))[{txt.upper()}]')
+                lines.append('#line(length: 100%, stroke: 0.5pt + rgb("#cbd5e1"))')
+            else:
+                lines.append(f'#text(size: 10.2pt, weight: "bold")[{txt}]')
+        elif t == "rule":
+            lines.append('#line(length: 100%, stroke: 0.5pt + rgb("#cbd5e1"))')
+        elif t == "list":
+            for item in b["items"]:
+                lines.append(f'- {_typst_escape(item)}')
+        else:
+            lines.append(_typst_escape(b["text"]))
+    src = "\n".join(lines).encode("utf-8")
+    try:
+        proc = subprocess.run(
+            [exe, "compile", "-", "-", "--format", "pdf"],
+            input=src,
+            capture_output=True,
+            timeout=15,
+            check=False,
+        )
+        if proc.returncode == 0 and proc.stdout.startswith(b"%PDF-"):
+            return proc.stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return None
+
+
+def _builtin_pdf(md: str, title: str = "Resume") -> bytes:
+    """Pure-Python single-column ATS-safe PDF 1.4 writer (zero external dependencies)."""
+    blocks = parse_markdown(md)
+    page_w, page_h = 612, 792
+    margin_x, margin_top, margin_bot = 48, 48, 48
+    max_w = page_w - 2 * margin_x
+
+    pages: list[list[str]] = [[]]
+    y = page_h - margin_top
+
+    def ensure_space(needed: float) -> None:
+        nonlocal y
+        if y - needed < margin_bot:
+            pages.append([])
+            y = page_h - margin_top
+
+    def draw_text(text: str, font: str, size: float, x: float, leading: float, color: str = "0.09 0.1 0.12") -> None:
+        nonlocal y
+        # Approximate character width for Helvetica (~0.52 * font_size)
+        chars_per_line = max(24, int((max_w - (x - margin_x)) / (size * 0.52)))
+        wrapped = textwrap.wrap(text, width=chars_per_line, break_long_words=False, break_on_hyphens=False) or [""]
+        for line in wrapped:
+            ensure_space(leading)
+            safe = _pdf_safe_text(line)
+            pages[-1].append(f"BT /{font} {size:.1f} Tf {color} rg 1 0 0 1 {x:.1f} {y:.1f} Tm ({safe}) Tj ET")
+            y -= leading
+
+    def draw_rule() -> None:
+        nonlocal y
+        ensure_space(10)
+        ry = y + 4
+        pages[-1].append(f"0.8 0.83 0.88 RG 0.6 w {margin_x:.1f} {ry:.1f} m {page_w - margin_x:.1f} {ry:.1f} l S")
+        y -= 8
+
+    for b in blocks:
+        t = b["type"]
+        if t == "heading":
+            lvl = b["level"]
+            if lvl == 1:
+                draw_text(b["text"], "F2", 16.5, margin_x, 21.0, "0.06 0.09 0.16")
+                y -= 2
+            elif lvl == 2:
+                y -= 6
+                draw_text(b["text"].upper(), "F2", 10.5, margin_x, 14.0, "0.12 0.16 0.23")
+                draw_rule()
+            else:
+                y -= 3
+                draw_text(b["text"], "F2", 10.2, margin_x, 13.5, "0.09 0.1 0.12")
+        elif t == "rule":
+            draw_rule()
+        elif t == "list":
+            for item in b["items"]:
+                draw_text(f"* {item}", "F1", 9.8, margin_x + 10, 13.0)
+            y -= 2
+        else:
+            draw_text(b["text"], "F1", 9.8, margin_x, 13.2)
+            y -= 3
+
+    if not any(pages):
+        pages = [[f"BT /F1 10 Tf 1 0 0 1 48 740 Tm ({_pdf_safe_text(title or 'Resume')}) Tj ET"]]
+
+    # Assemble PDF 1.4 objects
+    objects: list[bytes] = []
+    # 1: Catalog, 2: Pages, 3: F1 Helvetica, 4: F2 Helvetica-Bold
+    objects.append(b"")  # placeholder 1
+    objects.append(b"")  # placeholder 2
+    objects.append(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
+    objects.append(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>")
+
+    page_obj_ids: list[int] = []
+    for cmds in pages:
+        stream_data = zlib.compress(("\n".join(cmds) + "\n").encode("latin-1", "replace"))
+        content_id = len(objects) + 1
+        objects.append(
+            f"<< /Length {len(stream_data)} /Filter /FlateDecode >>\nstream\n".encode("ascii")
+            + stream_data
+            + b"\nendstream"
+        )
+        page_id = len(objects) + 1
+        page_obj_ids.append(page_id)
+        objects.append(
+            f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {page_w} {page_h}] "
+            f"/Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents {content_id} 0 R >>".encode("ascii")
+        )
+
+    kids = " ".join(f"{pid} 0 R" for pid in page_obj_ids)
+    objects[0] = b"<< /Type /Catalog /Pages 2 0 R >>"
+    objects[1] = f"<< /Type /Pages /Kids [{kids}] /Count {len(page_obj_ids)} >>".encode("ascii")
+
+    out = io.BytesIO()
+    out.write(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
+    offsets = [0]
+    for idx, obj in enumerate(objects, start=1):
+        offsets.append(out.tell())
+        out.write(f"{idx} 0 obj\n".encode("ascii"))
+        out.write(obj)
+        out.write(b"\nendobj\n")
+    xref_pos = out.tell()
+    out.write(f"xref\n0 {len(objects) + 1}\n".encode("ascii"))
+    out.write(b"0000000000 65535 f \n")
+    for off in offsets[1:]:
+        out.write(f"{off:010d} 00000 n \n".encode("ascii"))
+    out.write(
+        f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n".encode("ascii")
+    )
+    return out.getvalue()
+
+
+def to_pdf(md: str, title: str = "Resume") -> bytes:
+    """Render ATS-safe single-column PDF (uses Typst if installed, else built-in pure-Python PDF 1.4 writer)."""
+    return _to_typst_pdf(md, title) or _builtin_pdf(md, title)
 
 
 # --------------------------------------------------------------------------- ATS keyword report

@@ -247,20 +247,22 @@ def r_profile_resume(api: Api):
 def r_profile_resume_file(api: Api):
     profile = store.load_profile()
     md = profile.get("master_resume_markdown") or ""
-    fmt = api.q("fmt", "docx")
+    fmt = api.q("fmt", "docx").lower()
     title = f"{profile.get('name') or 'Resume'}".strip()
+    base = f"{store.slug(profile.get('name') or 'resume')}-resume"
     if fmt == "txt":
         return 200, {"__raw__": md.encode(), "__type__": "text/plain; charset=utf-8"}
     if fmt == "html":
         return 200, {"__raw__": resume_export.to_html(md, title).encode(), "__type__": "text/html; charset=utf-8"}
-    name = f"{store.slug(profile.get('name') or 'resume')}-resume.docx"
-    return 200, {"__raw__": resume_export.to_docx(md, title), "__type__": "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "__name__": name}
+    if fmt == "pdf":
+        return 200, {"__raw__": resume_export.to_pdf(md, title), "__type__": "application/pdf", "__name__": base + ".pdf"}
+    return 200, {"__raw__": resume_export.to_docx(md, title), "__type__": "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "__name__": base + ".docx"}
 
 
 @route("GET", "/api/profile/cover/file")
 def r_profile_cover_file(api: Api):
     profile = store.load_profile()
-    fmt = api.q("fmt", "docx")
+    fmt = api.q("fmt", "docx").lower()
     host = api.q("host", "")
     comp_raw = host.split(".")[0] if host else ""
     cand_name = store.slug(profile.get("name") or "resume")
@@ -270,6 +272,8 @@ def r_profile_cover_file(api: Api):
     text = packet_mod.cover_letter_with_rules(profile, job, [])
     if fmt == "txt":
         return 200, {"__raw__": text.encode(), "__type__": "text/plain; charset=utf-8", "__name__": cover_name + ".txt"}
+    if fmt == "pdf":
+        return 200, {"__raw__": resume_export.to_pdf(text, "Cover letter"), "__type__": "application/pdf", "__name__": cover_name + ".pdf"}
     if fmt == "docx":
         return 200, {"__raw__": resume_export.to_docx(text, "Cover letter"), "__type__": "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "__name__": cover_name + ".docx"}
     return 200, {"__raw__": resume_export.to_html(text, "Cover letter").encode(), "__type__": "text/html; charset=utf-8"}
@@ -555,6 +559,8 @@ def r_packet_file(api: Api, packet_id: str):
         cover_name = f"{cand_name}-cover-letter-{comp_name}" if comp_name else f"{cand_name}-cover-letter"
         if fmt == "txt":
             return 200, {"__raw__": text.encode(), "__type__": "text/plain; charset=utf-8", "__name__": cover_name + ".txt"}
+        if fmt == "pdf":
+            return 200, {"__raw__": resume_export.to_pdf(text, "Cover letter"), "__type__": "application/pdf", "__name__": cover_name + ".pdf"}
         if fmt == "docx":
             # Most portals reject a .txt cover letter, so the upload path uses DOCX.
             return 200, {"__raw__": resume_export.to_docx(text, "Cover letter"), "__type__": "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "__name__": cover_name + ".docx"}
@@ -566,8 +572,10 @@ def r_packet_file(api: Api, packet_id: str):
     if fmt == "html":
         toolbar = api.q("toolbar", "1") != "0"
         return 200, {"__raw__": resume_export.to_html(md, title or "Resume", toolbar).encode(), "__type__": "text/html; charset=utf-8"}
-    name = f"{cand_name}-resume-{comp_name}.docx" if comp_name else f"{cand_name}-resume.docx"
-    return 200, {"__raw__": resume_export.to_docx(md, title or "Resume"), "__type__": "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "__name__": name}
+    base_name = f"{cand_name}-resume-{comp_name}" if comp_name else f"{cand_name}-resume"
+    if fmt == "pdf":
+        return 200, {"__raw__": resume_export.to_pdf(md, title or "Resume"), "__type__": "application/pdf", "__name__": base_name + ".pdf"}
+    return 200, {"__raw__": resume_export.to_docx(md, title or "Resume"), "__type__": "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "__name__": base_name + ".docx"}
 
 
 # -- autofill ----------------------------------------------------------------

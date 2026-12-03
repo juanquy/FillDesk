@@ -142,6 +142,29 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
         respond({ ok: true, url });
         break;
       }
+      case 'open-sidepanel': {
+        if (!chrome.sidePanel || !chrome.sidePanel.open) {
+          respond({ ok: false, error: 'Chrome Side Panel API unavailable in this browser' });
+          break;
+        }
+        try {
+          let winId = msg.windowId;
+          if (winId == null && sender.tab && sender.tab.windowId != null) winId = sender.tab.windowId;
+          if (winId == null) {
+            const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+            if (tab) winId = tab.windowId;
+          }
+          if (winId == null) {
+            respond({ ok: false, error: 'no active window' });
+            break;
+          }
+          await chrome.sidePanel.open({ windowId: winId });
+          respond({ ok: true });
+        } catch (e) {
+          respond({ ok: false, error: String((e && e.message) || e) });
+        }
+        break;
+      }
       case 'open-dashboard': {
         const { server } = await config();
         chrome.tabs.create({ url: server });

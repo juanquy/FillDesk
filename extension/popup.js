@@ -143,6 +143,25 @@ $('#save').onclick = async () => {
 
 $('#dash').onclick = () => bg({ type: 'open-dashboard' });
 
+const sidePanelBtn = $('#opensidepanel');
+if (sidePanelBtn) {
+  sidePanelBtn.onclick = async () => {
+    if (!chrome.sidePanel || !chrome.sidePanel.open) {
+      setStatus('Side Panel requires Chrome 116+', false);
+      return;
+    }
+    try {
+      const tab = await activeTab();
+      if (tab && tab.windowId != null) {
+        await chrome.sidePanel.open({ windowId: tab.windowId });
+        window.close();
+      }
+    } catch (e) {
+      setStatus('could not open side panel: ' + e.message, false);
+    }
+  };
+}
+
 $('#packet').onchange = async () => {
   await bg({ type: 'save-packet', packet_id: $('#packet').value });
   $('#packet').title = $('#packet').value ? 'this packet will be used' : 'latest approved packet will be used';

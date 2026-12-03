@@ -625,6 +625,47 @@ Return ONLY a JSON object, no prose, matching exactly:
 }"""
 
 
+PACKET_SCHEMA: dict[str, Any] = {
+    "title": "filldesk_packet",
+    "type": "object",
+    "properties": {
+        "resume_markdown": {"type": "string"},
+        "resume_changes": {"type": "array", "items": {"type": "string"}},
+        "cover_letter": {"type": "string"},
+        "answers": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "question": {"type": "string"},
+                    "answer": {"type": "string"},
+                    "source": {"type": "string", "enum": ["profile", "boilerplate", "inferred", "blocked", "none"]},
+                    "confidence": {"type": "number"},
+                    "needs_input": {"type": "boolean"},
+                    "blocked": {"type": "boolean"},
+                    "note": {"type": "string"},
+                },
+                "required": ["question", "answer", "source", "confidence", "needs_input", "blocked", "note"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    "required": ["resume_markdown", "resume_changes", "cover_letter", "answers"],
+    "additionalProperties": False,
+}
+
+COVER_LETTER_SCHEMA: dict[str, Any] = {
+    "title": "filldesk_cover_letter",
+    "type": "object",
+    "properties": {
+        "cover_letter": {"type": "string"},
+        "note": {"type": "string"},
+    },
+    "required": ["cover_letter", "note"],
+    "additionalProperties": False,
+}
+
+
 def build_with_llm(profile: dict, job: dict, questions: list[str], settings: dict) -> tuple[dict, dict]:
     cfg = llm.resolve(settings)
     keywords = job_keywords(job)
@@ -640,7 +681,14 @@ def build_with_llm(profile: dict, job: dict, questions: list[str], settings: dic
             f"JOB KEYWORDS WORTH COVERING (only where genuinely true for the candidate): {', '.join(keywords[:30])}",
         ]
     )
-    raw = llm.complete(SYSTEM, user, expect_json=True, settings=settings)
+    raw = llm.complete(
+        SYSTEM,
+        user,
+        expect_json=True,
+        settings=settings,
+        json_schema=PACKET_SCHEMA,
+        cache_system=True,
+    )
     if isinstance(raw, list):
         raw = raw[0] if raw and isinstance(raw[0], dict) else {}
     out = {
@@ -729,7 +777,14 @@ def draft_cover_letter(profile: dict, job: dict, settings: dict | None = None) -
         user = ("CANDIDATE PROFILE\n" + profile_brief(profile, 6000) + "\n\n" + job_brief(job, 5000)
                 + "\n\nKEYWORDS WORTH COVERING where genuinely true: " + ", ".join(keywords[:20]))
         try:
-            raw = llm.complete(COVER_SYSTEM, user, expect_json=True, settings=settings)
+            raw = llm.complete(
+                COVER_SYSTEM,
+                user,
+                expect_json=True,
+                settings=settings,
+                json_schema=COVER_LETTER_SCHEMA,
+                cache_system=True,
+            )
             if isinstance(raw, list):
                 raw = raw[0] if raw and isinstance(raw[0], dict) else {}
             if isinstance(raw, dict):
@@ -1152,14 +1207,18 @@ def build_autofill_snapshot(packet: dict, profile: dict, job: dict) -> dict:
         },
         "never_autofill": sorted(set(config.BLOCKED_CATEGORIES)),
         "docs": {
+            "resume_pdf": f"/api/packets/{packet['id']}/file?fmt=pdf&type=resume",
             "resume_docx": f"/api/packets/{packet['id']}/file?fmt=docx&type=resume",
             "resume_html": f"/api/packets/{packet['id']}/file?fmt=html&type=resume",
+            "cover_letter_pdf": f"/api/packets/{packet['id']}/file?fmt=pdf&type=cover",
             "cover_letter_docx": f"/api/packets/{packet['id']}/file?fmt=docx&type=cover",
             "cover_letter_txt": f"/api/packets/{packet['id']}/file?fmt=txt&type=cover",
         },
         "doc_names": {
             "resume": f"{cand_slug}-resume-{comp_slug}.docx" if comp_slug else f"{cand_slug}-resume.docx",
+            "resume_pdf": f"{cand_slug}-resume-{comp_slug}.pdf" if comp_slug else f"{cand_slug}-resume.pdf",
             "cover_letter": f"{cand_slug}-cover-letter-{comp_slug}.docx" if comp_slug else f"{cand_slug}-cover-letter.docx",
+            "cover_letter_pdf": f"{cand_slug}-cover-letter-{comp_slug}.pdf" if comp_slug else f"{cand_slug}-cover-letter.pdf",
         },
     }
 
@@ -1188,15 +1247,20 @@ def build_profile_snapshot_from_profile(profile: dict, job: dict | None = None) 
     cand_name = store.slug(profile.get('name') or 'resume')
     comp_name = store.slug(job.get('company')) if (job and job.get('company')) else ''
     cover_qs = f"?fmt=docx&host={comp_name}" if comp_name else "?fmt=docx"
+    cover_qs_pdf = f"?fmt=pdf&host={comp_name}" if comp_name else "?fmt=pdf"
     snap["docs"] = {
+        "resume_pdf": "/api/profile/resume/file?fmt=pdf",
         "resume_docx": "/api/profile/resume/file?fmt=docx",
         "resume_html": "/api/profile/resume/file?fmt=html",
+        "cover_letter_pdf": f"/api/profile/cover/file{cover_qs_pdf}",
         "cover_letter_docx": f"/api/profile/cover/file{cover_qs}",
         "cover_letter_txt": "/api/profile/cover/file?fmt=txt",
     }
     snap["doc_names"] = {
         "resume": f"{cand_name}-resume-{comp_name}.docx" if comp_name else f"{cand_name}-resume.docx",
+        "resume_pdf": f"{cand_name}-resume-{comp_name}.pdf" if comp_name else f"{cand_name}-resume.pdf",
         "cover_letter": f"{cand_name}-cover-letter-{comp_name}.docx" if comp_name else f"{cand_name}-cover-letter.docx",
+        "cover_letter_pdf": f"{cand_name}-cover-letter-{comp_name}.pdf" if comp_name else f"{cand_name}-cover-letter.pdf",
     }
     return snap
 
@@ -1312,6 +1376,31 @@ def _build_llm_field_context(
     return safe_fields, profile_summary, job_summary
 
 
+ANALYZE_PAGE_SCHEMA: dict[str, Any] = {
+    "title": "filldesk_analyze_page",
+    "type": "object",
+    "properties": {
+        "mappings": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "id": {"type": "integer"},
+                    "action": {"type": "string", "enum": ["fill", "skip"]},
+                    "value": {"type": "string"},
+                    "canonical_key": {"type": "string"},
+                    "confidence": {"type": "number"},
+                },
+                "required": ["id", "action", "value", "canonical_key", "confidence"],
+                "additionalProperties": False,
+            },
+        }
+    },
+    "required": ["mappings"],
+    "additionalProperties": False,
+}
+
+
 def analyze_page_fields(
     fields: list[dict],
     profile: dict,
@@ -1340,6 +1429,8 @@ def analyze_page_fields(
             user_prompt,
             expect_json=True,
             image_data_url=image_data_url,
+            json_schema=ANALYZE_PAGE_SCHEMA,
+            cache_system=True,
         )
     except Exception:  # noqa: BLE001
         return {}
@@ -1428,6 +1519,29 @@ def _is_non_answer_label(label: str) -> bool:
     return False
 
 
+LEARN_ANSWERS_SCHEMA: dict[str, Any] = {
+    "title": "filldesk_learn_answers",
+    "type": "object",
+    "properties": {
+        "learned": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "label": {"type": "string"},
+                    "text": {"type": "string"},
+                    "employer_specific": {"type": "boolean"},
+                },
+                "required": ["label", "text", "employer_specific"],
+                "additionalProperties": False,
+            },
+        }
+    },
+    "required": ["learned"],
+    "additionalProperties": False,
+}
+
+
 def learn_user_answers(
     entries: list[dict],
     profile: dict,
@@ -1478,6 +1592,8 @@ def learn_user_answers(
                 json.dumps(payload, ensure_ascii=False),
                 expect_json=True,
                 image_data_url=image_data_url,
+                json_schema=LEARN_ANSWERS_SCHEMA,
+                cache_system=True,
             )
             used_vision = bool(image_data_url)
             raw_list = resp.get("learned") if isinstance(resp, dict) else []
@@ -1564,6 +1680,29 @@ Rules:
 {"corrections": [{"id": 0, "value": "...", "reason": "short explanation"}]}"""
 
 
+VERIFY_PAGE_SCHEMA: dict[str, Any] = {
+    "title": "filldesk_verify_page",
+    "type": "object",
+    "properties": {
+        "corrections": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "id": {"type": "integer"},
+                    "value": {"type": "string"},
+                    "reason": {"type": "string"},
+                },
+                "required": ["id", "value", "reason"],
+                "additionalProperties": False,
+            },
+        }
+    },
+    "required": ["corrections"],
+    "additionalProperties": False,
+}
+
+
 def verify_filled_page(
     fields: list[dict],
     profile: dict,
@@ -1591,6 +1730,8 @@ def verify_filled_page(
             user_prompt,
             expect_json=True,
             image_data_url=image_data_url,
+            json_schema=VERIFY_PAGE_SCHEMA,
+            cache_system=True,
         )
     except Exception:  # noqa: BLE001
         return {}

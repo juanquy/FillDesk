@@ -755,9 +755,11 @@ async function openPacket(id) {
   $('#pd-state').textContent = CURRENT.approved ? 'approved ' + (CURRENT.approved_at || '').slice(0, 16).replace('T', ' ') : '';
   renderPreview(); renderAnswers(); refreshAts(false);
   const base = `/api/packets/${CURRENT.id}/file`;
+  if ($('#pd-dl-pdf')) $('#pd-dl-pdf').href = base + '?fmt=pdf';
   $('#pd-dl-docx').href = base + '?fmt=docx';
   $('#pd-dl-html').href = base + '?fmt=html';
   $('#pd-dl-cover').href = base + '?fmt=docx&type=cover';
+  if ($('#pd-dl-cover-pdf')) $('#pd-dl-cover-pdf').href = base + '?fmt=pdf&type=cover';
 }
 
 // What the drafter tried to claim about compliance, and we took out. Shown first,

@@ -1652,5 +1652,139 @@ class GeneratedProseIsScrubbed(unittest.TestCase):
         self.assertNotIn("bad_sig", got.get("mappings") or {})
 
 
+class RoadmapUpgradeTests(unittest.TestCase):
+    def test_pdf_export_roundtrips_and_snapshot_has_pdf_docs(self):
+        from server import resume_export, resume_parse
+
+        sample_md = (
+            "# Alex Rivera\n"
+            "Austin, TX | alex@example.com | (555) 010-9999\n\n"
+            "## Summary\n"
+            "Infrastructure engineer automating cloud platforms and observability.\n\n"
+            "## Experience\n"
+            "### Senior Systems Engineer — Acme Cloud (2022–Present)\n"
+            "- Automated Kubernetes cluster upgrades across 40 nodes, cutting downtime by 60%.\n"
+            "- Built Terraform modules for zero-trust VPC networking.\n\n"
+            "## Skills\n"
+            "Python, Linux, Kubernetes, Terraform, Prometheus\n"
+        )
+        pdf_bytes = resume_export.to_pdf(sample_md, title="Alex Rivera — Resume")
+        self.assertTrue(pdf_bytes.startswith(b"%PDF-1."), "must start with valid PDF header")
+        self.assertIn(b"%%EOF", pdf_bytes[-32:])
+        extracted = resume_parse.extract("resume.pdf", pdf_bytes)
+        self.assertIn("Alex Rivera", extracted["text"])
+        self.assertIn("Kubernetes", extracted["text"])
+
+        tok = config.api_token()
+        # Profile endpoints serve valid PDF bytes
+        req_r = urllib.request.Request(BASE + "/api/profile/resume/file?fmt=pdf", headers={"x-filldesk-token": tok})
+        with urllib.request.urlopen(req_r, timeout=10) as resp:
+            self.assertEqual(resp.headers.get("Content-Type"), "application/pdf")
+            body = resp.read()
+            self.assertTrue(body.startswith(b"%PDF-1."))
+
+        req_c = urllib.request.Request(BASE + "/api/profile/cover/file?fmt=pdf", headers={"x-filldesk-token": tok})
+        with urllib.request.urlopen(req_c, timeout=10) as resp:
+            self.assertEqual(resp.headers.get("Content-Type"), "application/pdf")
+            self.assertTrue(resp.read().startswith(b"%PDF-1."))
+
+        # Packet snapshot exposes resume_pdf + cover_letter_pdf and serves packet PDF
+        code_j, job = call("POST", "/api/jobs", {
+            "url": "https://jobs.pdfcheck.example/role-1",
+            "title": "Platform Engineer",
+            "company": "PdfCheck",
+            "description": "Linux Kubernetes Terraform Python platform engineering role. " * 20,
+        })
+        self.assertEqual(code_j, 200)
+        code_p, pkt = call("POST", "/api/packets", {"job_id": job["id"]})
+        self.assertEqual(code_p, 200)
+        call("POST", f"/api/packets/{pkt['id']}/approve", {"force": True})
+        code_s, snap = call("GET", f"/api/autofill/snapshot?packet_id={pkt['id']}")
+        self.assertEqual(code_s, 200)
+        self.assertEqual(snap["docs"]["resume_pdf"], f"/api/packets/{pkt['id']}/file?fmt=pdf&type=resume")
+        self.assertTrue(snap["doc_names"]["resume_pdf"].endswith(".pdf"))
+        req_p = urllib.request.Request(BASE + snap["docs"]["resume_pdf"], headers={"x-filldesk-token": tok})
+        with urllib.request.urlopen(req_p, timeout=10) as resp:
+            self.assertEqual(resp.headers.get("Content-Type"), "application/pdf")
+            self.assertTrue(resp.read().startswith(b"%PDF-1."))
+
+    def test_llm_structured_outputs_json_schema_and_prompt_caching(self):
+        from unittest.mock import patch
+        from server import llm as llm_mod
+
+        schema = packet_mod.ANALYZE_PAGE_SCHEMA
+        clean_env = {k: "" for k in ("FILLDESK_LLM_PROVIDER", "FILLDESK_LLM_API_KEY", "FILLDESK_LLM_MODEL", "FILLDESK_LLM_BASE_URL")}
+
+        with patch.dict(os.environ, clean_env, clear=False):
+            # 1. OpenAI: sends response_format.type == "json_schema" first, falls back to json_object on 400
+            seen_openai = []
+            def fake_openai_post(url, payload, headers, timeout=60):
+                seen_openai.append(payload)
+                if payload.get("response_format", {}).get("type") == "json_schema":
+                    raise llm_mod.LLMError("400 json_schema unsupported on gateway")
+                return {"choices": [{"message": {"content": '{"mappings": []}'}, "finish_reason": "stop"}]}
+
+            with patch("server.llm._post", side_effect=fake_openai_post):
+                res_o = llm_mod.complete(
+                    "sys", "usr", expect_json=True,
+                    settings={"llm": {"provider": "openai", "api_key": "k", "model": "gpt-4o-mini", "base_url": "https://o.test/v1"}},
+                    json_schema=schema, cache_system=True,
+                )
+            self.assertEqual(res_o, {"mappings": []})
+            self.assertEqual(seen_openai[0]["response_format"]["type"], "json_schema")
+            self.assertTrue(seen_openai[0]["response_format"]["json_schema"]["strict"])
+            self.assertEqual(seen_openai[-1]["response_format"]["type"], "json_object")
+
+            # 2. Anthropic: sends cache_control ephemeral on system + forced tool_choice and reads tool_use.input directly
+            seen_ant = []
+            def fake_ant_post(url, payload, headers, timeout=60):
+                seen_ant.append(payload)
+                return {"content": [{"type": "tool_use", "name": "emit_result", "input": {"mappings": [{"id": 1, "action": "fill", "value": "x", "canonical_key": "", "confidence": 0.9}]}}]}
+
+            with patch("server.llm._post", side_effect=fake_ant_post):
+                res_a = llm_mod.complete(
+                    "sys prompt", "usr", expect_json=True,
+                    settings={"llm": {"provider": "anthropic", "api_key": "k", "model": "claude-sonnet-4-6", "base_url": "https://a.test"}},
+                    json_schema=schema, cache_system=True,
+                )
+            self.assertEqual(res_a["mappings"][0]["id"], 1)
+            self.assertEqual(seen_ant[0]["system"][0]["cache_control"], {"type": "ephemeral"})
+            self.assertEqual(seen_ant[0]["tool_choice"], {"type": "tool", "name": "emit_result"})
+
+            # 3. Gemini: sends sanitized responseSchema (no additionalProperties / title)
+            seen_gem = []
+            def fake_gem_post(url, payload, headers, timeout=60):
+                seen_gem.append(payload)
+                return {"candidates": [{"content": {"parts": [{"text": '{"mappings": []}'}]}}]}
+
+            with patch("server.llm._post", side_effect=fake_gem_post):
+                res_g = llm_mod.complete(
+                    "sys", "usr", expect_json=True,
+                    settings={"llm": {"provider": "gemini", "api_key": "k", "model": "gemini-2.5-flash", "base_url": "https://g.test"}},
+                    json_schema=schema, cache_system=True,
+                )
+            self.assertEqual(res_g, {"mappings": []})
+            rs = seen_gem[0]["generationConfig"]["responseSchema"]
+            self.assertNotIn("additionalProperties", json.dumps(rs))
+            self.assertNotIn("title", rs)
+            self.assertEqual(rs["type"], "object")
+
+            # 4. Ollama: passes schema object directly in "format"
+            seen_oll = []
+            def fake_oll_post(url, payload, headers, timeout=60):
+                seen_oll.append(payload)
+                return {"message": {"content": '{"mappings": []}'}}
+
+            with patch("server.llm._post", side_effect=fake_oll_post):
+                res_l = llm_mod.complete(
+                    "sys", "usr", expect_json=True,
+                    settings={"llm": {"provider": "ollama", "api_key": "", "model": "qwen2.5:7b", "base_url": "http://127.0.0.1:11434"}},
+                    json_schema=schema, cache_system=True,
+                )
+            self.assertEqual(res_l, {"mappings": []})
+            self.assertIsInstance(seen_oll[0]["format"], dict)
+            self.assertEqual(seen_oll[0]["format"]["type"], "object")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

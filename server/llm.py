@@ -216,13 +216,43 @@ def _extract_json(text: str) -> Any:
     raise LLMError("model did not return parseable JSON")
 
 
-def _openai_chat(cfg: dict, system: str, user: str, expect_json: bool, image_data_url: str | None = None) -> str:
+def _strip_schema_meta(node: Any, for_gemini: bool = False) -> Any:
+    """Clone a JSON schema dict, dropping metadata keys unsupported by specific providers."""
+    if isinstance(node, list):
+        return [_strip_schema_meta(x, for_gemini=for_gemini) for x in node]
+    if not isinstance(node, dict):
+        return node
+    skip = {"$schema", "title"}
+    if for_gemini:
+        skip = skip | {"additionalProperties", "default"}
+    out: dict[str, Any] = {}
+    for k, v in node.items():
+        if k in skip:
+            continue
+        if k == "type" and isinstance(v, list):
+            non_null = [t for t in v if t != "null"]
+            out["type"] = non_null[0] if non_null else "string"
+            if for_gemini and "null" in v:
+                out["nullable"] = True
+        else:
+            out[k] = _strip_schema_meta(v, for_gemini=for_gemini)
+    return out
+
+
+def _openai_chat(
+    cfg: dict,
+    system: str,
+    user: str,
+    expect_json: bool,
+    image_data_url: str | None = None,
+    json_schema: dict | None = None,
+) -> str:
     """POST to an OpenAI-compatible endpoint, degrading gracefully.
 
     Gateways disagree about which optional fields they accept: some 400 on
-    `response_format`, some on `temperature`, and reasoning models either want an
-    explicit "think less" flag or spend the entire output budget thinking and return
-    an empty answer. A red 400 in the dashboard is otherwise a mystery to the user.
+    `response_format` (or `json_schema`), some on `temperature`, and reasoning models
+    either want an explicit "think less" flag or spend the entire output budget thinking
+    and return an empty answer. A red 400 in the dashboard is otherwise a mystery to the user.
     """
     user_content: Any = (
         [{"type": "text", "text": user}, {"type": "image_url", "image_url": {"url": image_data_url}}]
@@ -238,8 +268,28 @@ def _openai_chat(cfg: dict, system: str, user: str, expect_json: bool, image_dat
     if expect_json:
         base["response_format"] = {"type": "json_object"}
 
+    strict_base: dict | None = None
+    if expect_json and isinstance(json_schema, dict) and json_schema:
+        schema_name = re.sub(r"[^a-zA-Z0-9_-]", "_", str(json_schema.get("title") or "response"))[:64] or "response"
+        strict_base = {
+            **base,
+            "response_format": {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": schema_name,
+                    "strict": True,
+                    "schema": _strip_schema_meta(json_schema, for_gemini=False),
+                },
+            },
+        }
+
     no_format = {k: v for k, v in base.items() if k != "response_format"}
     variants: list[dict] = []
+    if strict_base is not None:
+        if cfg.get("no_thinking"):
+            variants.append({**strict_base, "enable_thinking": False,
+                             "chat_template_kwargs": {"enable_thinking": False}})
+        variants.append(strict_base)
     if cfg.get("no_thinking"):
         # Two spellings of "stop thinking out loud", because gateways disagree: some
         # take enable_thinking at the top level, vLLM-style servers want it inside
@@ -304,18 +354,34 @@ def _parse_data_url(data_url: str | None) -> tuple[str, str] | None:
     return m.group(1), m.group(2)
 
 
-def complete(system: str, user: str, expect_json: bool = True, settings: dict | None = None, image_data_url: str | None = None) -> Any:
+def complete(
+    system: str,
+    user: str,
+    expect_json: bool = True,
+    settings: dict | None = None,
+    image_data_url: str | None = None,
+    json_schema: dict | None = None,
+    cache_system: bool = False,
+) -> Any:
     cfg = resolve(settings)
     provider = cfg["provider"]
     if provider == "none":
         raise LLMError("no LLM configured")
 
     parsed_img = _parse_data_url(image_data_url)
+    has_schema = bool(expect_json and isinstance(json_schema, dict) and json_schema)
 
     if provider in ("openai",):
-        text = _openai_chat(cfg, system, user, expect_json, image_data_url=image_data_url)
+        text = _openai_chat(
+            cfg,
+            system,
+            user,
+            expect_json,
+            image_data_url=image_data_url,
+            json_schema=json_schema if has_schema else None,
+        )
     elif provider == "anthropic":
-        def _anthropic_req(use_img: bool) -> dict:
+        def _anthropic_req(use_img: bool, use_schema: bool, use_cache: bool) -> dict:
             content: Any = user
             if use_img and parsed_img:
                 mime, b64 = parsed_img
@@ -323,74 +389,145 @@ def complete(system: str, user: str, expect_json: bool = True, settings: dict | 
                     {"type": "image", "source": {"type": "base64", "media_type": mime, "data": b64}},
                     {"type": "text", "text": user},
                 ]
+            sys_payload: Any = (
+                [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}]
+                if use_cache and system
+                else system
+            )
+            body: dict[str, Any] = {
+                "model": cfg["model"],
+                "max_tokens": cfg["max_tokens"],
+                "temperature": cfg["temperature"],
+                "system": sys_payload,
+                "messages": [{"role": "user", "content": content}],
+            }
+            if use_schema and json_schema:
+                body["tools"] = [
+                    {
+                        "name": "emit_result",
+                        "description": "Return the structured JSON result matching the required schema.",
+                        "input_schema": _strip_schema_meta(json_schema, for_gemini=False),
+                    }
+                ]
+                body["tool_choice"] = {"type": "tool", "name": "emit_result"}
             return _post(
                 cfg["base_url"] + "/v1/messages",
-                {
-                    "model": cfg["model"],
-                    "max_tokens": cfg["max_tokens"],
-                    "temperature": cfg["temperature"],
-                    "system": system,
-                    "messages": [{"role": "user", "content": content}],
-                },
+                body,
                 {"x-api-key": cfg["api_key"], "anthropic-version": "2023-06-01"},
             )
-        try:
-            data = _anthropic_req(use_img=bool(parsed_img))
-        except LLMError:
-            if not parsed_img:
-                raise
-            data = _anthropic_req(use_img=False)
+
+        attempts = [(bool(parsed_img), has_schema, bool(cache_system))]
+        if has_schema:
+            attempts.append((bool(parsed_img), False, bool(cache_system)))
+        if cache_system:
+            attempts.append((bool(parsed_img), False, False))
+        if parsed_img:
+            attempts.append((False, False, False))
+
+        data = None
+        last_err: LLMError | None = None
+        seen_attempts: set[tuple[bool, bool, bool]] = set()
+        for use_img, use_schema, use_cache in attempts:
+            key = (use_img, use_schema, use_cache)
+            if key in seen_attempts:
+                continue
+            seen_attempts.add(key)
+            try:
+                data = _anthropic_req(use_img=use_img, use_schema=use_schema, use_cache=use_cache)
+                break
+            except LLMError as exc:
+                last_err = exc
+        if data is None:
+            raise last_err or LLMError("anthropic request failed")
+        for b in data.get("content", []):
+            if b.get("type") == "tool_use" and b.get("name") == "emit_result" and isinstance(b.get("input"), dict):
+                return b["input"]
         text = "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text")
     elif provider == "gemini":
-        def _gemini_req(use_img: bool) -> dict:
+        def _gemini_req(use_img: bool, use_schema: bool) -> dict:
             parts: list[dict[str, Any]] = [{"text": user}]
             if use_img and parsed_img:
                 mime, b64 = parsed_img
                 parts.append({"inlineData": {"mimeType": mime, "data": b64}})
+            gen_cfg: dict[str, Any] = {
+                "temperature": cfg["temperature"],
+                "maxOutputTokens": cfg["max_tokens"],
+            }
+            if expect_json:
+                gen_cfg["responseMimeType"] = "application/json"
+            if use_schema and json_schema:
+                gen_cfg["responseSchema"] = _strip_schema_meta(json_schema, for_gemini=True)
             return _post(
                 cfg["base_url"] + f"/v1beta/models/{cfg['model']}:generateContent?key={cfg['api_key']}",
                 {
                     "systemInstruction": {"parts": [{"text": system}]},
                     "contents": [{"role": "user", "parts": parts}],
-                    "generationConfig": {
-                        "temperature": cfg["temperature"],
-                        "maxOutputTokens": cfg["max_tokens"],
-                        **({"responseMimeType": "application/json"} if expect_json else {}),
-                    },
+                    "generationConfig": gen_cfg,
                 },
                 {},
             )
-        try:
-            data = _gemini_req(use_img=bool(parsed_img))
-        except LLMError:
-            if not parsed_img:
-                raise
-            data = _gemini_req(use_img=False)
+
+        attempts_g = [(bool(parsed_img), has_schema)]
+        if has_schema:
+            attempts_g.append((bool(parsed_img), False))
+        if parsed_img:
+            attempts_g.append((False, False))
+        data = None
+        last_err_g: LLMError | None = None
+        seen_g: set[tuple[bool, bool]] = set()
+        for use_img, use_schema in attempts_g:
+            if (use_img, use_schema) in seen_g:
+                continue
+            seen_g.add((use_img, use_schema))
+            try:
+                data = _gemini_req(use_img=use_img, use_schema=use_schema)
+                break
+            except LLMError as exc:
+                last_err_g = exc
+        if data is None:
+            raise last_err_g or LLMError("gemini request failed")
         cand = (data.get("candidates") or [{}])[0]
         text = "".join(p.get("text", "") for p in (cand.get("content") or {}).get("parts", []))
     elif provider == "ollama":
-        def _ollama_req(use_img: bool) -> dict:
+        def _ollama_req(use_img: bool, use_schema: bool) -> dict:
             user_msg: dict[str, Any] = {"role": "user", "content": user}
             if use_img and parsed_img:
                 user_msg["images"] = [parsed_img[1]]
+            fmt: Any = ""
+            if expect_json:
+                fmt = _strip_schema_meta(json_schema, for_gemini=False) if (use_schema and json_schema) else "json"
             return _post(
                 cfg["base_url"] + "/api/chat",
                 {
                     "model": cfg["model"],
                     "stream": False,
-                    "format": "json" if expect_json else "",
+                    "format": fmt,
                     "options": {"temperature": cfg["temperature"]},
                     "messages": [{"role": "system", "content": system}, user_msg],
                 },
                 {},
                 timeout=TIMEOUT * 2,
             )
-        try:
-            data = _ollama_req(use_img=bool(parsed_img))
-        except LLMError:
-            if not parsed_img:
-                raise
-            data = _ollama_req(use_img=False)
+
+        attempts_o = [(bool(parsed_img), has_schema)]
+        if has_schema:
+            attempts_o.append((bool(parsed_img), False))
+        if parsed_img:
+            attempts_o.append((False, False))
+        data = None
+        last_err_o: LLMError | None = None
+        seen_o: set[tuple[bool, bool]] = set()
+        for use_img, use_schema in attempts_o:
+            if (use_img, use_schema) in seen_o:
+                continue
+            seen_o.add((use_img, use_schema))
+            try:
+                data = _ollama_req(use_img=use_img, use_schema=use_schema)
+                break
+            except LLMError as exc:
+                last_err_o = exc
+        if data is None:
+            raise last_err_o or LLMError("ollama request failed")
         text = (data.get("message") or {}).get("content") or ""
     else:
         raise LLMError(f"unknown provider {provider!r}")

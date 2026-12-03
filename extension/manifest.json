@@ -3,7 +3,10 @@
   "name": "FillDesk — Job Application Filler",
   "version": "0.2.0",
   "description": "Build a tailored application packet on your own machine, then autofill job applications. Review-first: it never submits, and never answers compliance or protected-class questions.",
-  "permissions": ["storage", "scripting", "commands", "notifications", "activeTab", "webNavigation"],
+  "permissions": ["storage", "scripting", "commands", "notifications", "activeTab", "webNavigation", "sidePanel"],
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  },
   "host_permissions": [
     "http://127.0.0.1/*",
     "http://localhost/*",

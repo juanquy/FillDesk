@@ -112,12 +112,25 @@ class ManifestTests(unittest.TestCase):
         paths = set()
         paths.add(self.manifest["background"]["service_worker"])
         paths.add(self.manifest["action"]["default_popup"])
+        if "side_panel" in self.manifest and self.manifest["side_panel"].get("default_path"):
+            paths.add(self.manifest["side_panel"]["default_path"])
         for sizes in (self.manifest["icons"], self.manifest["action"]["default_icon"]):
             paths.update(sizes.values())
         for cs in self.manifest["content_scripts"]:
             paths.update(cs["js"])
         for p in sorted(paths):
             self.assertTrue((EXT / p).is_file(), f"manifest references missing file {p}")
+
+    def test_sidepanel_configured_and_bindings_match(self):
+        self.assertIn("sidePanel", self.manifest["permissions"])
+        sp_path = self.manifest.get("side_panel", {}).get("default_path")
+        self.assertEqual(sp_path, "sidepanel.html")
+        sp_html = (EXT / "sidepanel.html").read_text()
+        sp_js = (EXT / "sidepanel.js").read_text()
+        ids_in_js = set(re.findall(r"\$\('#([\w-]+)'\)", sp_js))
+        ids_in_html = set(re.findall(r'id="([\w-]+)"', sp_html))
+        missing = sorted(ids_in_js - ids_in_html)
+        self.assertFalse(missing, f"sidepanel.js binds missing ids: {missing}")
 
     def test_host_permissions_are_loopback_only(self):
         hosts = self.manifest["host_permissions"]

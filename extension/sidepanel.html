@@ -1,0 +1,218 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>FillDesk Side Panel</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    min-height: 100vh;
+    width: 100%;
+    font: 13px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    background: #12161d;
+    color: #e8ecf3;
+    display: flex;
+    flex-direction: column;
+  }
+  header {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 11px 13px;
+    background: #171d26;
+    border-bottom: 1px solid #2a3442;
+  }
+  .logo { font-weight: 700; font-size: 14px; letter-spacing: .2px; }
+  .ver { color: #7e8ca4; font-size: 11px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: #ef5f5f; flex-shrink: 0; }
+  .dot.on { background: #2fbf7a; }
+  .spacer { flex: 1; }
+  .pill {
+    border-radius: 999px;
+    padding: 3px 9px;
+    font-size: 11px;
+    font-weight: 700;
+    border: 1px solid #6b4b1a;
+    background: #2b2113;
+    color: #f3c169;
+    cursor: pointer;
+    flex: none;
+  }
+  .pill.on {
+    border-color: #266b4c;
+    background: #142a21;
+    color: #7ee2b0;
+  }
+  .linkbtn {
+    flex: none;
+    background: transparent;
+    border: 1px solid #2e394a;
+    color: #b7c3d8;
+    border-radius: 6px;
+    padding: 4px 8px;
+    font-size: 11.5px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .linkbtn:hover { background: #222a38; color: #fff; }
+  main { padding: 12px 13px 16px; display: flex; flex-direction: column; gap: 12px; flex: 1; }
+  .card {
+    background: #171d26;
+    border: 1px solid #252f3d;
+    border-radius: 10px;
+    padding: 10px 11px;
+  }
+  .card-title {
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: .7px;
+    color: #8b98ae;
+    margin: 0 0 7px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .statusline {
+    font-size: 12px;
+    color: #a6b4ca;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .pagehost {
+    font-weight: 700;
+    color: #e8ecf3;
+    font-size: 13px;
+    word-break: break-all;
+  }
+  .row { display: flex; gap: 7px; align-items: center; }
+  .row + .row { margin-top: 7px; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
+  select {
+    flex: 1;
+    min-width: 0;
+    background: #0f141a;
+    border: 1px solid #2a3442;
+    color: #e8ecf3;
+    border-radius: 7px;
+    padding: 7px 9px;
+    font: inherit;
+    font-size: 12.5px;
+  }
+  select:focus { outline: none; border-color: #5b8cff; }
+  button {
+    background: #232b38;
+    border: 1px solid #323f52;
+    color: #e8ecf3;
+    border-radius: 8px;
+    padding: 8px 10px;
+    font: inherit;
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background .12s;
+  }
+  button:hover:not(:disabled) { background: #2d3748; }
+  button:disabled { opacity: .5; cursor: default; }
+  button.pri { background: #4f7ef7; border-color: #4f7ef7; color: #fff; }
+  button.pri:hover:not(:disabled) { background: #3f6ee6; }
+  button.tailor { background: #25344f; border-color: #3f5d94; color: #d6e4ff; }
+  button.tailor:hover:not(:disabled) { background: #2e4266; }
+  button.sm { padding: 6px 8px; font-size: 12px; }
+  .log {
+    background: #0e1319;
+    border: 1px solid #222c39;
+    border-radius: 8px;
+    padding: 8px 9px;
+    font-size: 12px;
+    max-height: 220px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .log-item { color: #b7c4d8; word-break: break-word; }
+  .log-item.ok { color: #7ee2b0; }
+  .log-item.warn { color: #f3c169; }
+  .log-item.err { color: #f48787; }
+  .muted { color: #8c99af; font-size: 11.5px; }
+  footer {
+    padding: 8px 13px;
+    border-top: 1px solid #222b38;
+    font-size: 11px;
+    color: #7d8aa0;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+</style>
+</head>
+<body>
+<header>
+  <span id="sp-dot" class="dot"></span>
+  <span class="logo">FillDesk</span>
+  <span id="sp-ver" class="ver">v0.2.0</span>
+  <span class="spacer"></span>
+  <button id="sp-vision" class="pill" type="button" title="Toggle Vision AI screenshot permission">👁 Vision OFF</button>
+  <button id="sp-dash" class="linkbtn" type="button" title="Open FillDesk Dashboard">Dashboard ↗</button>
+</header>
+
+<main>
+  <div class="card">
+    <div class="card-title">
+      <span>Active tab</span>
+      <button id="sp-refresh" class="linkbtn" type="button">↻ Refresh</button>
+    </div>
+    <div id="sp-host" class="pagehost">Checking active tab…</div>
+    <div id="sp-pageinfo" class="statusline" style="margin-top:3px">Open any job posting or application form</div>
+  </div>
+
+  <div class="card">
+    <div class="card-title"><span>Autofill source</span></div>
+    <div class="row">
+      <select id="sp-source" title="Choose Master Profile or an approved Tailored Packet">
+        <option value="profile">Master Profile</option>
+      </select>
+      <button id="sp-view" class="linkbtn" type="button" title="Open selected packet or dashboard">View ↗</button>
+    </div>
+    <div id="sp-server-status" class="muted" style="margin-top:6px">Connecting to local server…</div>
+  </div>
+
+  <div class="card">
+    <div class="card-title"><span>Actions</span></div>
+    <div class="grid2">
+      <button id="sp-tailor" class="tailor" type="button">✦ Tailor this job</button>
+      <button id="sp-fill" class="pri" type="button">▶ Fill this page</button>
+    </div>
+    <div class="grid2" style="margin-top:7px">
+      <button id="sp-preview" class="sm" type="button">Preview</button>
+      <button id="sp-next" class="sm" type="button">Next page</button>
+      <button id="sp-learn" class="sm" type="button">Learn Q&amp;A</button>
+      <button id="sp-savejob" class="sm" type="button">Save job</button>
+    </div>
+    <div class="row" style="margin-top:7px">
+      <button id="sp-toggle" class="sm" style="flex:1" type="button">Toggle on-page overlay</button>
+    </div>
+  </div>
+
+  <div class="card" style="flex:1;display:flex;flex-direction:column">
+    <div class="card-title">
+      <span>Activity</span>
+      <button id="sp-clear" class="linkbtn" type="button">Clear</button>
+    </div>
+    <div id="sp-log" class="log">
+      <div class="log-item">Ready. Review every field before you send an application.</div>
+    </div>
+  </div>
+</main>
+
+<footer>
+  <span>Review-first · never auto-sends</span>
+  <span id="sp-stats"></span>
+</footer>
+
+<script src="sidepanel.js"></script>
+</body>
+</html>

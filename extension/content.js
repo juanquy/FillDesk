@@ -253,12 +253,14 @@
       '[class*="QuestionTitle"]',
       '[class*="field-label"]',
       '[class*="FieldLabel"]',
+      '[class*="InputLabel"]',
+      '[class*="FormLabel"]',
       '[class*="question-text"]',
       '[class*="field-title"]',
       '[class*="FieldTitle"]',
       'legend',
       'label:not([class*="option"]):not([class*="choice"])',
-      'h1,h2,h3,h4,h5,h6',
+      'h2,h3,h4,h5,h6',
       '[role="heading"]',
       '[data-automation-id*="Label" i]',
       '[data-automation-id*="label" i]',
@@ -279,6 +281,12 @@
 
     let curr = el.parentElement;
     for (let depth = 0; depth < 5 && curr && curr !== document.body; depth++, curr = curr.parentElement) {
+      // Stop before climbing into a whole <form> or multi-question container so we never
+      // grab the page title (<h1>) or an unrelated field's label as this field's label.
+      if (curr.tagName === 'FORM' || curr.tagName === 'MAIN') break;
+      const inputsHere = curr.querySelectorAll('input:not([type="hidden"]):not([type="radio"]):not([type="checkbox"]), textarea, select, [role="combobox"]').length;
+      if (inputsHere > 2 && depth > 0) break;
+
       const titleEls = curr.querySelectorAll(titleSelector);
       for (const titleEl of titleEls) {
         if (!isDecorativeNode(titleEl) && !titleEl.contains(el)) {
@@ -1147,25 +1155,37 @@
 
   async function attachFile(desc, which) {
     if (!state.snapshot || !state.snapshot.docs) return { ok: false, reason: 'no approved documents' };
+    const targetInput = (desc.el.tagName === 'INPUT' && desc.el.type === 'file')
+      ? desc.el
+      : (desc.el.querySelector('input[type="file"]') || desc.el.parentElement?.querySelector('input[type="file"]') || desc.el);
+
+    const acceptAttr = (targetInput && targetInput.getAttribute ? (targetInput.getAttribute('accept') || '') : '').toLowerCase();
+    const labelHint = `${desc.label || ''} ${desc.help || ''}`.toLowerCase();
+    const wantsPdfOnly = (/(\.pdf|application\/pdf)/.test(acceptAttr) && !/(\.docx?|wordprocessingml|msword)/.test(acceptAttr))
+      || (/\bpdf\s*only\b/.test(labelHint) && !/docx?/.test(labelHint));
+    const preferPdf = wantsPdfOnly || (!state.snapshot.docs.resume_docx && !!state.snapshot.docs.resume_pdf);
+
+    const docs = state.snapshot.docs;
+    const names = state.snapshot.doc_names || {};
     const path = which === 'cover_letter'
-      ? (state.snapshot.docs.cover_letter_docx || state.snapshot.docs.cover_letter_txt)
-      : state.snapshot.docs.resume_docx;
+      ? (preferPdf && docs.cover_letter_pdf ? docs.cover_letter_pdf : (docs.cover_letter_docx || docs.cover_letter_pdf || docs.cover_letter_txt))
+      : (preferPdf && docs.resume_pdf ? docs.resume_pdf : (docs.resume_docx || docs.resume_pdf));
+    const usePdf = Boolean(path && /fmt=pdf\b/i.test(path));
     const name = which === 'cover_letter'
-      ? ((state.snapshot.doc_names || {}).cover_letter || 'cover-letter.docx')
-      : ((state.snapshot.doc_names || {}).resume || 'resume.docx');
+      ? (usePdf ? (names.cover_letter_pdf || 'cover-letter.pdf') : (names.cover_letter || 'cover-letter.docx'))
+      : (usePdf ? (names.resume_pdf || 'resume.pdf') : (names.resume || 'resume.docx'));
     if (!path) return { ok: false, reason: `no ${which} document in snapshot` };
     const res = await send({ type: 'file', server: state.server, token: state.token, path });
     if (!res.ok) return { ok: false, reason: res.error };
     const bytes = Uint8Array.from(atob(res.base64), (c) => c.charCodeAt(0));
-    const mime = /\.docx$/i.test(name)
-      ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
-      : 'text/plain';
+    const mime = /\.pdf$/i.test(name)
+      ? 'application/pdf'
+      : /\.docx$/i.test(name)
+        ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+        : 'text/plain';
     const file = new File([bytes], name, { type: mime, lastModified: Date.now() });
     const dt = new DataTransfer();
     dt.items.add(file);
-    const targetInput = (desc.el.tagName === 'INPUT' && desc.el.type === 'file')
-      ? desc.el
-      : (desc.el.querySelector('input[type="file"]') || desc.el.parentElement?.querySelector('input[type="file"]') || desc.el);
 
     // Reveal two-mode collapsed uploaders (e.g. JazzHR "Attach resume or Paste resume") before assigning files
     await revealHiddenFileUploader(targetInput);
@@ -3168,6 +3188,50 @@
             if (msg.snapshot) { state.snapshot = msg.snapshot; state.plan = []; }
             await run();
             respond({ ok: true, host: location.hostname });
+            break;
+          }
+          case 'tailor': {
+            if (!IS_TOP) return respond({ ok: true, skipped: 'top frame only' });
+            setDismissed(false);
+            if (!ui.isMounted()) { ui.mount(); uiCheckServer(); }
+            ui.show();
+            await tailorJob();
+            respond({ ok: true, host: location.hostname });
+            break;
+          }
+          case 'fill-page': {
+            if (!IS_TOP) return respond({ ok: true, skipped: 'top frame only' });
+            setDismissed(false);
+            if (!ui.isMounted()) { ui.mount(); uiCheckServer(); }
+            ui.show();
+            if (msg.source) {
+              state.sourceMode = String(msg.source);
+              state.snapshot = null;
+              state.plan = [];
+            }
+            await fillCurrentPage();
+            respond({ ok: true, host: location.hostname });
+            break;
+          }
+          case 'learn': {
+            if (!IS_TOP) return respond({ ok: true, skipped: 'top frame only' });
+            setDismissed(false);
+            if (!ui.isMounted()) { ui.mount(); uiCheckServer(); }
+            ui.show();
+            await captureManualAnswers({ manual: true, useVision: true });
+            respond({ ok: true, host: location.hostname });
+            break;
+          }
+          case 'set-source': {
+            if (msg.source) {
+              state.sourceMode = String(msg.source);
+              state.snapshot = null;
+              state.plan = [];
+              if (IS_TOP && ui && ui.isMounted && ui.isMounted()) {
+                preview().catch(() => {});
+              }
+            }
+            respond({ ok: true });
             break;
           }
           case 'save-job': {
