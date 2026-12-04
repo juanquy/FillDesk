@@ -87,24 +87,23 @@ async function broadcast(msg, tabId) {
   return sendToAllFrames(tabId, msg, false);
 }
 
-async function hasVisionForUrl(url) {
+async function hasVisionForUrl() {
+  // Chromium's PermissionsData::CanCaptureVisiblePage requires either activeTab or
+  // explicit_hosts containing a pattern with match_all_urls() === true, which in
+  // URLPattern::Parse() is ONLY set for the literal "<all_urls>" pattern.
   if (!chrome.permissions || !chrome.permissions.contains) return false;
   try {
-    if (await chrome.permissions.contains({ origins: ['https://*/*'] })) return true;
-    if (url && /^https?:\/\//.test(url)) {
-      const origin = new URL(url).origin + '/*';
-      if (await chrome.permissions.contains({ origins: [origin] })) return true;
-    }
+    return !!(await chrome.permissions.contains({ origins: ['<all_urls>'] }));
   } catch (e) {}
   return false;
 }
 
 async function broadcastVisionStatus() {
   try {
+    const granted = await hasVisionForUrl();
     const tabs = await chrome.tabs.query({ url: ['http://*/*', 'https://*/*'] });
     for (const t of tabs) {
       if (t.id == null) continue;
-      const granted = await hasVisionForUrl(t.url);
       chrome.tabs.sendMessage(t.id, { type: 'vision-updated', granted }).catch(() => {});
     }
   } catch (e) {}
@@ -127,9 +126,6 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
         const base = chrome.runtime.getURL('popup.html');
         const params = new URLSearchParams();
         if (msg.focus === 'vision') params.set('enableVision', '1');
-        if (sender.tab && sender.tab.url && /^https?:\/\//.test(sender.tab.url)) {
-          try { params.set('origin', new URL(sender.tab.url).origin + '/*'); } catch (e) {}
-        }
         const qs = params.toString();
         const url = qs ? `${base}?${qs}` : base;
         const existing = await chrome.tabs.query({ url: base + '*' });

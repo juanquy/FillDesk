@@ -136,6 +136,15 @@ class ManifestTests(unittest.TestCase):
         hosts = self.manifest["host_permissions"]
         self.assertTrue(all("127.0.0.1" in h or "localhost" in h or "::1" in h for h in hosts), hosts)
 
+    def test_optional_vision_uses_all_urls_for_capture_visible_tab(self):
+        """Chromium's CanCaptureVisiblePage strictly requires literal '<all_urls>' (not 'https://*/*')."""
+        opt = self.manifest.get("optional_host_permissions") or []
+        self.assertIn("<all_urls>", opt)
+        for name in ("background.js", "popup.js", "sidepanel.js"):
+            src = (EXT / name).read_text()
+            self.assertIn("'<all_urls>'", src, f"{name} must check/request '<all_urls>' for captureVisibleTab")
+            self.assertNotIn("contains({ origins: ['https://*/*'] })", src, f"{name} must not check https://*/* as a proxy for Vision")
+
     def test_content_scripts_are_web_pages_only(self):
         for cs in self.manifest["content_scripts"]:
             for pattern in cs["matches"]:

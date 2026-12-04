@@ -42,40 +42,25 @@ async function sendToPage(msg) {
 
 const URL_PARAMS = new URLSearchParams(location.search || '');
 const FOCUS_VISION = URL_PARAMS.get('enableVision') === '1';
-const TARGET_ORIGIN = URL_PARAMS.get('origin') || '';
 
 async function refreshVision() {
   const vBtn = $('#vision');
-  const siteBtn = $('#vision-site');
   const revBtn = $('#vision-revoke');
   const info = $('#vision-info');
   if (!vBtn || !chrome.permissions || !chrome.permissions.contains) return false;
   try {
-    const hasHttps = await chrome.permissions.contains({ origins: ['https://*/*'] });
-    let hasSite = false;
-    const tab = await activeTab();
-    const checkOrigin = TARGET_ORIGIN || (tab && /^https?:\/\//.test(tab.url || '') ? (new URL(tab.url).origin + '/*') : '');
-    if (!hasHttps && checkOrigin) {
-      try {
-        hasSite = await chrome.permissions.contains({ origins: [checkOrigin] });
-      } catch (e) {}
-    }
-    const granted = !!(hasHttps || hasSite);
-    vBtn.textContent = hasHttps ? 'Vision active ✓' : (hasSite ? 'Enable Vision (all sites)' : 'Enable Vision (all sites)');
+    // Chromium's captureVisibleTab requires literal '<all_urls>' (not 'https://*/*' or per-site origins)
+    const granted = !!(await chrome.permissions.contains({ origins: ['<all_urls>'] }));
+    vBtn.textContent = granted ? 'Vision active ✓' : 'Enable Vision';
     vBtn.classList.toggle('pri', !granted);
     vBtn.title = granted
       ? 'FillDesk can capture tab screenshots for your AI model'
-      : 'Grant Chrome permission so FillDesk can capture tab screenshots for Vision AI';
-    if (siteBtn) {
-      const showSite = Boolean(!granted && checkOrigin && /^https?:\/\//.test(checkOrigin));
-      siteBtn.classList.toggle('hidden', !showSite);
-      if (showSite) siteBtn.textContent = `Allow ${new URL(checkOrigin.replace(/\*$/, '')).hostname}`;
-    }
+      : 'Grant Chrome optional <all_urls> permission so FillDesk can capture tab screenshots for Vision AI';
     if (revBtn) revBtn.classList.toggle('hidden', !granted);
     if (info) {
       info.textContent = granted
-        ? 'Vision is ON — FillDesk sends a downscaled Set-of-Mark screenshot of the active job form to your local server for AI field matching and verification.'
-        : 'Vision is OFF — click Enable Vision and approve the Chrome prompt so AI can see screenshots of custom widgets and unlabeled inputs.';
+        ? 'Vision is ON — FillDesk sends a downscaled Set-of-Mark screenshot of the active job form to your local server only when you click Fill or Learn.'
+        : 'Vision is OFF — click Enable Vision and approve the Chrome prompt so AI can see screenshots from the on-page panel and Side Panel. (Or press Ctrl+Shift+F / Fill from this popup via activeTab.)';
     }
     if (FOCUS_VISION && !granted) {
       const sec = $('#vision-sec');
@@ -202,25 +187,11 @@ if (visionBtn) {
   visionBtn.onclick = async () => {
     if (!chrome.permissions || !chrome.permissions.request) return;
     try {
-      // Single clean call inside direct click gesture (never double-await request())
-      const granted = await chrome.permissions.request({ origins: ['https://*/*', 'http://*/*'] });
+      // Chromium's captureVisibleTab requires literal '<all_urls>' in explicit_hosts
+      const granted = await chrome.permissions.request({ origins: ['<all_urls>'] });
       await finishVisionGrant(!!granted);
     } catch (e) {
       setStatus('could not request Vision permission: ' + e.message, false);
-    }
-  };
-}
-const visionSiteBtn = $('#vision-site');
-if (visionSiteBtn) {
-  visionSiteBtn.onclick = async () => {
-    if (!chrome.permissions || !chrome.permissions.request) return;
-    const origin = TARGET_ORIGIN;
-    if (!origin) return;
-    try {
-      const granted = await chrome.permissions.request({ origins: [origin] });
-      await finishVisionGrant(!!granted);
-    } catch (e) {
-      setStatus('could not request site Vision permission: ' + e.message, false);
     }
   };
 }
@@ -229,7 +200,8 @@ if (visionRevokeBtn) {
   visionRevokeBtn.onclick = async () => {
     if (!chrome.permissions || !chrome.permissions.remove) return;
     try {
-      await chrome.permissions.remove({ origins: ['https://*/*', 'http://*/*'] });
+      await chrome.permissions.remove({ origins: ['<all_urls>'] });
+      await chrome.permissions.remove({ origins: ['https://*/*', 'http://*/*'] }).catch(() => {});
       await bg({ type: 'notify-vision-changed' });
       await refreshVision();
       setStatus('Vision turned off', true);

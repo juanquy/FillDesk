@@ -52,21 +52,13 @@ async function refreshVision() {
   const btn = $('#sp-vision');
   if (!btn || !chrome.permissions || !chrome.permissions.contains) return false;
   try {
-    const hasAll = await chrome.permissions.contains({ origins: ['https://*/*'] });
-    let hasSite = false;
-    const tab = await activeTab();
-    if (!hasAll && tab && /^https?:\/\//.test(tab.url || '')) {
-      try {
-        const origin = new URL(tab.url).origin + '/*';
-        hasSite = await chrome.permissions.contains({ origins: [origin] });
-      } catch (e) {}
-    }
-    visionOn = !!(hasAll || hasSite);
+    // Chromium's captureVisibleTab strictly requires literal '<all_urls>'
+    visionOn = !!(await chrome.permissions.contains({ origins: ['<all_urls>'] }));
     btn.classList.toggle('on', visionOn);
     btn.textContent = visionOn ? '👁 Vision ON' : '👁 Vision OFF';
     btn.title = visionOn
       ? 'Vision AI screenshots are enabled — click to turn off'
-      : 'Click to grant Chrome permission for Vision AI screenshots';
+      : 'Click to grant Chrome optional <all_urls> permission for Vision AI screenshots';
     return visionOn;
   } catch (e) {
     return false;
@@ -170,12 +162,13 @@ $('#sp-vision').onclick = async () => {
   if (!chrome.permissions) return;
   try {
     if (visionOn) {
-      await chrome.permissions.remove({ origins: ['https://*/*', 'http://*/*'] });
+      await chrome.permissions.remove({ origins: ['<all_urls>'] });
+      await chrome.permissions.remove({ origins: ['https://*/*', 'http://*/*'] }).catch(() => {});
       await bg({ type: 'notify-vision-changed' });
       await refreshVision();
       logLine('Vision turned OFF', 'warn');
     } else {
-      const granted = await chrome.permissions.request({ origins: ['https://*/*', 'http://*/*'] });
+      const granted = await chrome.permissions.request({ origins: ['<all_urls>'] });
       await bg({ type: 'notify-vision-changed' });
       await refreshVision();
       logLine(granted ? 'Vision enabled — AI will see screenshots of forms' : 'Vision permission was not granted', granted ? 'ok' : 'warn');
