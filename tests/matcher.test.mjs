@@ -1059,3 +1059,22 @@ test('MUI zero-width spaces are stripped, generic PDF/DOCX file input classifies
   assert.equal(M.resolveCanonical('address.country', SNAP), 'United States');
   assert.equal(M.resolveCanonical('links.linkedin', SNAP), SNAP.links.linkedin);
 });
+
+test('site job-search bars are never filled, and a bare "Title" needs employment context', () => {
+  const rSearch = M.classify(f({ label: 'Keyword, Title, Skills', placeholder: 'Keyword, Title, Skills' }), SNAP, {});
+  assert.equal(rSearch.action, 'skip');
+  assert.notEqual(rSearch.key, 'exp.title');
+
+  const rTypeSearch = M.classify(f({ label: 'Search', type: 'search' }), SNAP, {});
+  assert.equal(rTypeSearch.action, 'skip');
+
+  const rBareTitle = M.classify(f({ label: 'Title' }), SNAP, {});
+  assert.notEqual(rBareTitle.key, 'exp.title');
+
+  const rTitleInEmployment = M.classify(f({ label: 'Title', section: 'Work Experience' }), SNAP, {});
+  assert.equal(rTitleInEmployment.key, 'exp.title');
+  assert.equal(rTitleInEmployment.value, SNAP.experience[0].title);
+
+  const rJobTitle = M.classify(f({ label: 'Job Title' }), SNAP, {});
+  assert.equal(rJobTitle.key, 'exp.title');
+});

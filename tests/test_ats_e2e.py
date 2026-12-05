@@ -338,6 +338,57 @@ JAZZHR_FIXTURE_HTML = """<!doctype html>
 """
 
 
+SUBMITTED_FIXTURE_HTML = """<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Application Submitted</title>
+</head>
+<body>
+  <header>
+    <div class="search-row">
+      <input id="kw" type="text" placeholder="Keyword, Title, Skills">
+      <select id="cat"><option>All Categories</option><option>Support</option></select>
+      <select id="st"><option>All States</option><option>TX</option></select>
+      <button type="button" id="go"><svg width="10" height="10"></svg></button>
+      <a href="#" id="adv">Advanced</a>
+    </div>
+  </header>
+  <main>
+    <h1>Microsoft System Administrator - SME (Applied)</h1>
+    <p>Type: Contract-to-Hire</p>
+    <p>Reference ID: JN-000000-00000</p>
+    <h3><a href="/careers/apply?job=1">Systems Engineer</a></h3>
+    <h3><a href="/careers/apply?job=2">PACS Admin</a></h3>
+  </main>
+  <pre id="__e2e_report"></pre>
+  __SHIM__
+  <script src="/ext/matcher.js"></script>
+  <script src="/ext/datepicker.js"></script>
+  <script src="/ext/content.js"></script>
+  <script>
+    setTimeout(async () => {
+      const fn = window.__E2E_LISTENERS[0];
+      let status = null, counts = null;
+      if (fn) {
+        status = await new Promise((resolve) => fn({ type: 'status' }, {}, resolve));
+        const scan = await new Promise((resolve) => fn({ type: 'scan' }, {}, resolve));
+        counts = scan && scan.counts;
+        await new Promise((resolve) => fn({ type: 'run' }, {}, resolve));
+      }
+      document.getElementById('__e2e_report').textContent = JSON.stringify({
+        app_like: status ? status.appLike : null,
+        fill: counts ? (counts.fill || 0) : null,
+        submitted: counts ? !!counts.submitted : null,
+        kw: document.getElementById('kw').value,
+      });
+    }, 350);
+  </script>
+</body>
+</html>
+"""
+
+
 class FixtureHandler(http.server.BaseHTTPRequestHandler):
     def log_message(self, format, *args):
         return
@@ -353,6 +404,13 @@ class FixtureHandler(http.server.BaseHTTPRequestHandler):
             return
         if path == "/apply/jazzhr":
             body = JAZZHR_FIXTURE_HTML.replace("__SHIM__", chrome_shim_script()).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if path == "/careers/jobapplication-submitted":
+            body = SUBMITTED_FIXTURE_HTML.replace("__SHIM__", chrome_shim_script()).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.end_headers()
@@ -440,6 +498,13 @@ class AtsFixtureE2ETests(unittest.TestCase):
         self.assertTrue(rep["wrapper_revealed"], "hidden #resumator-resume-upload-wrapper was not revealed")
         self.assertTrue(rep["file_name"].startswith("alex-rivera-resume-acme."), rep)
         self.assertTrue(len(rep["requested_files"]) >= 1, rep)
+
+    def test_submitted_confirmation_page_fills_nothing_and_skips_search_bar(self):
+        rep = self._run_fixture("/careers/jobapplication-submitted")
+        self.assertEqual(rep["kw"], "", "FillDesk typed into the site's job-search box")
+        self.assertEqual(rep["fill"], 0, rep)
+        self.assertFalse(rep["app_like"], "a post-submit confirmation page was treated as an application")
+        self.assertTrue(rep["submitted"], rep)
 
 
 if __name__ == "__main__":

@@ -601,6 +601,8 @@
   // A start/end date belongs to an employment row only when the surrounding section
   // says so. Without this, "Earliest start date" gets filled with the first job's
   // start date -- a wrong answer that looks completely plausible.
+  const EXP_TITLE_STRICT_RX = /(?:current|most recent|previous|present)\s*(?:job\s*)?(?:title|position|role)|job\s*title|position\s*title|role\s*title|your\s*(?:job\s*)?title|designation/i;
+
   function employmentContext(field) {
     const hay = norm((field.section || '') + ' ' + (field.legend || '') + ' ' + (field.groupLabel || '') + ' ' + (field.id || '') + ' ' + (field.name || '') + ' ' + (field.testid || ''));
     if (/\b(experience|employment|work history|previous (job|role|position|employer)|professional background|job history|workexperience)\b/i.test(hay)) return true;
@@ -853,9 +855,13 @@
       }
     }
 
-    // 2. password managers' own territory / irrelevant
+    // 2. password managers' own territory / irrelevant / site job-search bars
     if (/(captcha|recaptcha|searchbox|query|newsletter|subscribe|remember me|username|password)/.test(n) && field.type !== 'email') {
       out.reason = 'not application data';
+      return out;
+    }
+    if (field.type === 'search' || /\b(keywords?|search jobs?|job search|find (?:a )?jobs?|title, ?skills?|skills, ?title)\b/.test(norm((field.label || '') + ' ' + (field.placeholder || '') + ' ' + (field.aria || '')))) {
+      out.reason = 'site search box, not application data';
       return out;
     }
 
@@ -945,6 +951,9 @@
         if (rule.types && rule.types.indexOf(field.type) < 0 && rule.types.indexOf(field.tag) < 0) continue;
         if (rule.key === 'identity.location' && (employmentContext(field) || (field.index && field.index > 0))) continue;
         if (rule.key === 'exp.location' && !employmentContext(field) && !(field.index && field.index > 0) && !/(?:job|position|role|employer|work|office)\s*location/i.test(n)) continue;
+        // A bare "Title" (no job/position/current qualifier) is only your job title inside an
+        // employment block; elsewhere it is a search box, a salutation (Mr/Ms), or a doc title.
+        if (rule.key === 'exp.title' && !EXP_TITLE_STRICT_RX.test(n) && !employmentContext(field) && !(field.index && field.index > 0)) continue;
         let hit = false;
         if (rule.rx.test(n)) hit = true;
         if (!hit && rule.autocomplete && field.autocomplete && rule.autocomplete.indexOf(field.autocomplete) >= 0) hit = true;

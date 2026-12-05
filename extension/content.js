@@ -553,6 +553,37 @@
     }));
   }
 
+  // Site job-search bars / filter widgets ("Keyword, Title, Skills", "All Categories",
+  // "All States") are not application data. Typing a profile value into them is wrong
+  // and can even trigger a navigation that loses the user's place.
+  const SEARCH_LABEL_RX = /\b(keywords?|search(?:\s+(?:jobs?|positions?|openings?|by))?|job\s*search|find\s+(?:a\s+)?jobs?|title,\s*skills?|skills?,\s*title|all\s+(?:categories|states|locations|departments|types|cities|countries)|filter(?:\s+by)?|sort\s+by)\b/i;
+  function isSiteSearchField(el) {
+    if (!el || !el.getAttribute) return false;
+    const type = (el.getAttribute('type') || '').toLowerCase();
+    if (type === 'search' || (el.getAttribute('role') || '').toLowerCase() === 'searchbox') return true;
+    if (closestDeep(el, '[role="search"], form[role="search"], [class*="search-bar" i], [class*="searchbar" i], [class*="job-search" i], [id*="job-search" i], [class*="jobsearch" i]')) return true;
+    const own = clean([
+      el.getAttribute('placeholder') || '', el.getAttribute('aria-label') || '', el.getAttribute('name') || '',
+      el.id || '', el.getAttribute('title') || '',
+      el.tagName === 'SELECT' && el.options && el.options[0] ? el.options[0].textContent : '',
+    ].join(' '));
+    if (!SEARCH_LABEL_RX.test(own)) return false;
+    // Confirm with structure: a small container that holds a search-ish button and no submit/apply.
+    let box = parentOrHost(el);
+    for (let up = 0; up < 5 && box && box !== document.body; up++, box = parentOrHost(box)) {
+      if (!box.querySelectorAll) continue;
+      const inputs = box.querySelectorAll('input:not([type=hidden]), select, textarea').length;
+      if (inputs > 6) break;
+      const btns = Array.from(box.querySelectorAll('button, input[type=submit], input[type=button], a[role=button]'));
+      if (!btns.length) continue;
+      const texts = btns.map((b) => clean(b.textContent || b.value || b.getAttribute('aria-label') || '')).join(' | ');
+      if (/\b(apply|submit|continue|next|save)\b/i.test(texts)) return false;
+      if (/\b(search|find|go|advanced)\b/i.test(texts) || btns.some((b) => b.querySelector && b.querySelector('svg, i[class*="search" i], [class*="magnif" i]'))) return true;
+    }
+    // Strong lexical signal alone (e.g. "Keyword, Title, Skills") is enough.
+    return /\b(keywords?|title,\s*skills?|search\s+jobs?|job\s*search)\b/i.test(own);
+  }
+
   function fieldElements() {
     const nodes = queryAllDeep('input, textarea, select, [contenteditable="true"], [role="combobox"], [role="textbox"], [role="checkbox"], [role="switch"], button[aria-haspopup="listbox"], button[aria-haspopup="dialog"], button[data-automation-id*="prompt" i], button[data-automation-id*="select" i]');
     const out = [];
@@ -584,6 +615,7 @@
 
     for (const el of nodes) {
       if (closestDeep(el, '[data-filldesk-panel]') || closestDeep(el, 'nav') || isCookieConsentNode(el)) continue;
+      if (isSiteSearchField(el)) continue;
       let inHandled = false;
       for (const hc of handledContainers) {
         if (hc.contains(el)) { inHandled = true; break; }
@@ -1568,6 +1600,10 @@
     counts.unverified = unverified;
     ui.counts(counts);
     ui.logLines(scanResult.map(lineFor).filter(Boolean));
+    if (IS_TOP && looksLikeSubmittedPage() && !(counts.fill || counts.upload || counts.block)) {
+      counts.submitted = true;
+      ui.line({ kind: 'ok', text: 'Application already submitted on this page — nothing to fill. Open the next job\'s Apply form to continue.' });
+    }
     if (unverified) {
       ui.line({ kind: 'warn', text: `${unverified} question(s) on this form have answers you did not verify — they will NOT be typed. Tick "I have verified this" in the dashboard packet review to release them.` });
     }
@@ -2941,8 +2977,36 @@
     } catch (e) { return false; }
   };
 
+  // Post-submit confirmation pages ("Application Submitted", "Job Title (Applied)",
+  // "Thank you for applying") have nothing to fill. Opening the panel there only invites
+  // FillDesk to type into the site's job-search bar.
+  const SUBMITTED_RX = /\b(application\s+(?:has\s+been\s+)?(?:submitted|received|complete(?:d)?)|thank\s+you\s+for\s+(?:applying|your\s+application|submitting)|you(?:'ve|\s+have)\s+(?:already\s+)?applied|already\s+applied|successfully\s+(?:applied|submitted))\b/i;
+  function looksLikeSubmittedPage() {
+    if (!IS_TOP) return false;
+    const title = clean(document.title || '');
+    if (SUBMITTED_RX.test(title)) return true;
+    const heads = Array.from(document.querySelectorAll('h1, h2, [role="heading"], [aria-live] , .alert, [class*="confirmation" i], [class*="success" i]')).slice(0, 25);
+    for (const h of heads) {
+      if (!isVisible(h)) continue;
+      const t = clean(h.textContent || '');
+      if (!t || t.length > 200) continue;
+      if (SUBMITTED_RX.test(t) || /\(\s*applied\s*\)\s*$/i.test(t)) return true;
+    }
+    return false;
+  }
+
+  function hasRealApplicationInputs() {
+    return fieldElements().some((d) => {
+      if (!isVisible(d.el)) return false;
+      if (d.kind === 'radio' || d.kind === 'checkbox') return true;
+      const t = (d.el.type || '').toLowerCase();
+      return d.kind !== 'select' || t === 'file';
+    });
+  }
+
   function looksLikeApplication() {
     if (isOwnDashboard()) return false;
+    if (looksLikeSubmittedPage() && !hasRealApplicationInputs()) return false;
     const host = location.hostname.toLowerCase();
     const path = location.pathname.toLowerCase();
     const search = location.search.toLowerCase();
