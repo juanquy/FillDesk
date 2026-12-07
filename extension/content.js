@@ -205,7 +205,7 @@
   // ---------------------------------------------------------------- label resolution
   const TEXT_LIMIT = 260;
   // Strip invisible zero-width / soft-hyphen chars (e.g. MUI OutlinedInput notchedOutline <legend><span>&#8203;</span></legend>)
-  const clean = (s) => String(s || '').replace(/[\u200B-\u200D\uFEFF\u00AD]+/g, '').replace(/\s+/g, ' ').trim().slice(0, TEXT_LIMIT);
+  const clean = (s, limit = TEXT_LIMIT) => String(s || '').replace(/[\u200B-\u200D\uFEFF\u00AD]+/g, '').replace(/\s+/g, ' ').trim().slice(0, limit);
 
   function isDecorativeNode(node) {
     if (!node || node.nodeType !== 1) return true;
@@ -2144,7 +2144,8 @@
     const div = document.createElement('div');
     div.innerHTML = html;
     div.querySelectorAll('script,style,noscript').forEach((n) => n.remove());
-    return clean(div.textContent).length > 200 ? clean(div.textContent) : clean(div.innerText || '');
+    const txt = clean(div.textContent, 20000);
+    return txt.length > 200 ? txt : clean(div.innerText || '', 20000);
   }
 
   function isFileUploadPrompt(text) {
@@ -2231,12 +2232,18 @@
   }
 
   function mainText() {
-    const candidates = Array.from(document.querySelectorAll('article, main, [role="main"], .job-description, #job-description, .app__job, .job-desc, .content, section'))
-      .map((el) => ({ el, text: clean(el.innerText || el.textContent), }))
+    // Prefer dedicated job-description containers first so combined listing+form pages
+    // (like job-boards.greenhouse.io) don't pollute ATS keywords with form dropdown options.
+    const pickLongest = (sel) => Array.from(document.querySelectorAll(sel))
+      .map((el) => ({ el, text: clean(el.innerText || el.textContent, 20000) }))
       .filter((c) => c.text.length > 400)
-      .sort((a, b) => b.text.length - a.text.length);
-    if (candidates[0]) return candidates[0].text.slice(0, 20000);
-    return clean(document.body.innerText).slice(0, 20000);
+      .sort((a, b) => b.text.length - a.text.length)[0];
+
+    const descHit = pickLongest('.job__description, .job-description, #job-description, [data-testid="job-description"], .app__job, .job-desc');
+    if (descHit) return descHit.text;
+    const mainHit = pickLongest('article, main, [role="main"], .content, section');
+    if (mainHit) return mainHit.text;
+    return clean(document.body.innerText, 20000);
   }
 
   let currentManualIndex = -1;

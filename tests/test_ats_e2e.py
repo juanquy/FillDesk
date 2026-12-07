@@ -110,6 +110,7 @@ def chrome_shim_script() -> str:
     return f"""
 <script>
 window.__E2E_REQUESTED_FILES = [];
+window.__E2E_PREPARE_PAYLOADS = [];
 window.__E2E_LISTENERS = [];
 window.chrome = {{
   runtime: {{
@@ -138,6 +139,10 @@ window.chrome = {{
         if (p.startsWith('/api/autofill/field_memory')) return reply({{ ok: true, data: {{ host: location.hostname, mappings: {{}} }} }});
         if (p.startsWith('/api/autofill/latest')) return reply({{ ok: true, data: {{ packets: [{{ id: 'pkt_e2e_1', company: 'Acme', title: 'Platform Engineer' }}] }} }});
         if (p.startsWith('/api/autofill/snapshot')) return reply({{ ok: true, data: {json.dumps(MOCK_SNAPSHOT)} }});
+        if (p.startsWith('/api/autofill/prepare_and_fill')) {{
+          window.__E2E_PREPARE_PAYLOADS.push(msg.body || {{}});
+          return reply({{ ok: true, data: {{ job_id: 'job_e2e_1', packet_id: 'pkt_e2e_1', title: (msg.body && msg.body.title) || 'Role', company: 'CareCo', snapshot: {json.dumps(MOCK_SNAPSHOT)}, ats: {{ coverage_percent: 82 }} }} }});
+        }}
         if (p.startsWith('/api/autofill/report')) return reply({{ ok: true, data: {{ ok: true }} }});
         return reply({{ ok: true, data: {{}} }});
       }}
@@ -389,6 +394,69 @@ SUBMITTED_FIXTURE_HTML = """<!doctype html>
 """
 
 
+GREENHOUSE_COMBINED_FIXTURE_HTML = """<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Job Application for Senior IT Systems Engineer at ExampleCo</title>
+</head>
+<body>
+  <main class="main font-secondary job-post">
+    <h1>Senior IT Systems Engineer</h1>
+    <div class="job__description body">
+      <p>About ExampleCo: We build reliable clinical infrastructure for global research teams.</p>
+      <h3>Responsibilities</h3>
+      <ul>
+        <li>Administer Linux and Windows server fleets, Entra ID, Intune, and Terraform automation.</li>
+        <li>Maintain zero-trust networking, endpoint compliance, and Kubernetes observability stacks.</li>
+        <li>Partner with engineering and security teams on incident response and SOC 2 audits.</li>
+      </ul>
+      <h3>Requirements</h3>
+      <ul>
+        <li>5+ years of experience in systems engineering, cloud infrastructure, and Python/Bash scripting.</li>
+        <li>Hands-on experience with AWS, Azure, Okta/Entra SSO, and MDM fleet management.</li>
+      </ul>
+    </div>
+    <div class="application--container">
+      <h2>Apply for this job</h2>
+      <form id="gh-form">
+        <label for="first_name">First Name*</label><input id="first_name" type="text">
+        <label for="last_name">Last Name*</label><input id="last_name" type="text">
+        <label for="email">Email*</label><input id="email" type="email">
+        <label for="phone">Phone*</label><input id="phone" type="tel">
+        <label for="linkedin">LinkedIn Profile</label><input id="linkedin" type="url">
+        <label for="country">Country*</label>
+        <select id="country"><option>United States</option><option>Canada</option></select>
+      </form>
+    </div>
+  </main>
+  <pre id="__e2e_report"></pre>
+  __SHIM__
+  <script src="/ext/matcher.js"></script>
+  <script src="/ext/datepicker.js"></script>
+  <script src="/ext/content.js"></script>
+  <script>
+    setTimeout(async () => {
+      const fn = window.__E2E_LISTENERS[0];
+      if (fn) {
+        await new Promise((resolve) => fn({ type: 'tailor' }, {}, resolve));
+      }
+      const p = window.__E2E_PREPARE_PAYLOADS[0] || null;
+      document.getElementById('__e2e_report').textContent = JSON.stringify({
+        prepared_count: window.__E2E_PREPARE_PAYLOADS.length,
+        title: p ? p.title : '',
+        desc_len: p && p.description ? p.description.length : 0,
+        has_resp: p && p.description ? /Responsibilities/i.test(p.description) : false,
+        has_req: p && p.description ? /Requirements/i.test(p.description) : false,
+        has_form_noise: p && p.description ? /Apply for this job/i.test(p.description) : false,
+      });
+    }, 350);
+  </script>
+</body>
+</html>
+"""
+
+
 class FixtureHandler(http.server.BaseHTTPRequestHandler):
     def log_message(self, format, *args):
         return
@@ -411,6 +479,13 @@ class FixtureHandler(http.server.BaseHTTPRequestHandler):
             return
         if path == "/careers/jobapplication-submitted":
             body = SUBMITTED_FIXTURE_HTML.replace("__SHIM__", chrome_shim_script()).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if path == "/careaccess/jobs/4464514009":
+            body = GREENHOUSE_COMBINED_FIXTURE_HTML.replace("__SHIM__", chrome_shim_script()).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.end_headers()
@@ -505,6 +580,15 @@ class AtsFixtureE2ETests(unittest.TestCase):
         self.assertEqual(rep["fill"], 0, rep)
         self.assertFalse(rep["app_like"], "a post-submit confirmation page was treated as an application")
         self.assertTrue(rep["submitted"], rep)
+
+    def test_greenhouse_combined_page_tailors_full_description(self):
+        rep = self._run_fixture("/careaccess/jobs/4464514009")
+        self.assertEqual(rep["prepared_count"], 1, "Tailor was blocked on combined job+form page")
+        self.assertEqual(rep["title"], "Senior IT Systems Engineer")
+        self.assertGreater(rep["desc_len"], 450, "Description was truncated by TEXT_LIMIT")
+        self.assertTrue(rep["has_resp"])
+        self.assertTrue(rep["has_req"])
+        self.assertFalse(rep["has_form_noise"], "mainText should prefer .job__description over form container")
 
 
 if __name__ == "__main__":
