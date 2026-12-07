@@ -1848,6 +1848,33 @@ class RoadmapUpgradeTests(unittest.TestCase):
             self.assertIn("Fast-Model-A", str(ctx.exception))
             self.assertIn("Big-Model-B", str(ctx.exception))
 
+    def test_compound_first_middle_last_name_preserved_in_snapshot_and_llm_context(self):
+        orig = store.load_profile()
+        try:
+            call("PUT", "/api/profile", {
+                "first_name": "Maria",
+                "middle_name": "Elena",
+                "last_name": "Garcia de la Cruz",
+                "name": "Maria Elena Garcia de la Cruz",
+            })
+            code, snap = call("GET", "/api/autofill/snapshot?source=profile")
+            self.assertEqual(code, 200)
+            ident = snap.get("identity") or {}
+            self.assertEqual(ident.get("first_name"), "Maria")
+            self.assertEqual(ident.get("middle_name"), "Elena")
+            self.assertEqual(ident.get("last_name"), "Garcia de la Cruz")
+            self.assertEqual(ident.get("full_name"), "Maria Elena Garcia de la Cruz")
+
+            _, prof_summary, _ = packet_mod._build_llm_field_context(
+                [{"id": 1, "label": "Last Name", "type": "text", "tag": "input"}],
+                store.load_profile(),
+            )
+            self.assertEqual(prof_summary.get("first_name"), "Maria")
+            self.assertEqual(prof_summary.get("middle_name"), "Elena")
+            self.assertEqual(prof_summary.get("last_name"), "Garcia de la Cruz")
+        finally:
+            store.save_profile(orig)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

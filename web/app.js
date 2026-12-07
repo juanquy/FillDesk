@@ -172,7 +172,18 @@ function renderProfile() {
   if (!PROFILE) return;
   const p = PROFILE;
   const set = (id, v) => { const el = $(id); if (el) el.value = v == null ? '' : v; };
-  set('#p-name', p.name); set('#p-email', p.email); set('#p-phone', p.phone);
+  let first = p.first_name || '';
+  let middle = p.middle_name || '';
+  let last = p.last_name || '';
+  if (!first && !middle && !last && p.name) {
+    const parts = p.name.trim().split(/\s+/);
+    if (parts.length === 1) first = parts[0];
+    else if (parts.length === 2) { first = parts[0]; last = parts[1]; }
+    else if (parts.length > 2) { first = parts[0]; middle = parts.slice(1, -1).join(' '); last = parts[parts.length - 1]; }
+  }
+  set('#p-first-name', first); set('#p-middle-name', middle); set('#p-last-name', last);
+  set('#p-name', p.name || [first, middle, last].filter(Boolean).join(' '));
+  set('#p-email', p.email); set('#p-phone', p.phone);
   const addr = p.address || {};
   set('#p-addr1', addr.address_line1 || addr.line1 || p.address_line1);
   set('#p-addr2', addr.address_line2 || addr.line2 || p.address_line2);
@@ -487,8 +498,14 @@ function profileFromForm() {
   const locFallback = [city, state, country].filter(Boolean).join(', ');
   const locVal = ($('#p-location') && $('#p-location').value.trim()) || locFallback;
 
+  const firstName = $('#p-first-name') ? $('#p-first-name').value.trim() : '';
+  const middleName = $('#p-middle-name') ? $('#p-middle-name').value.trim() : '';
+  const lastName = $('#p-last-name') ? $('#p-last-name').value.trim() : '';
+  const fullName = ($('#p-name').value.trim()) || [firstName, middleName, lastName].filter(Boolean).join(' ');
+
   return {
-    name: $('#p-name').value.trim(), email: $('#p-email').value.trim(), phone: $('#p-phone').value.trim(),
+    first_name: firstName, middle_name: middleName, last_name: lastName,
+    name: fullName, email: $('#p-email').value.trim(), phone: $('#p-phone').value.trim(),
     address_line1: addr1,
     address_line2: addr2,
     city: city,

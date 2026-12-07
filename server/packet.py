@@ -28,6 +28,29 @@ _QUESTION_SPLIT = re.compile(r"(?<=[.?!])\s+|(?<=[.?!])\n|\n{2,}")
 # --------------------------------------------------------------------------- profile text
 
 
+def name_parts(profile: dict) -> tuple[str, str, str, str]:
+    """Return (first_name, middle_name, last_name, full_name) from profile.
+
+    Explicit first/middle/last fields win so multi-word surnames (e.g.
+    "Garcia de la Cruz") never get split across middle/last on spaces.
+    """
+    first = str(profile.get("first_name") or "").strip()
+    middle = str(profile.get("middle_name") or "").strip()
+    last = str(profile.get("last_name") or "").strip()
+    full = str(profile.get("name") or "").strip()
+    if not (first or middle or last) and full:
+        parts = full.split()
+        if len(parts) == 1:
+            first = parts[0]
+        elif len(parts) == 2:
+            first, last = parts[0], parts[1]
+        elif len(parts) > 2:
+            first, middle, last = parts[0], " ".join(parts[1:-1]), parts[-1]
+    if not full:
+        full = " ".join(p for p in (first, middle, last) if p)
+    return first, middle, last, full
+
+
 def experience_bullets(exp: dict) -> list[str]:
     return [b for b in (exp.get("bullets") or []) if str(b).strip()]
 
@@ -1134,9 +1157,10 @@ def build_autofill_snapshot(packet: dict, profile: dict, job: dict) -> dict:
             city = city or parts[0]
             state = state or parts[1]
 
+    first_name, middle_name, last_name, full_name = name_parts(profile)
     comp_raw = (packet.get("company") or (job.get("company") if job else "") or "").strip()
     comp_slug = store.slug(comp_raw) if comp_raw else ""
-    cand_slug = store.slug(profile.get("name") or "resume")
+    cand_slug = store.slug(full_name or "resume")
     resume_md = (packet.get("resume") or {}).get("markdown", "")
     ats_obj = (packet.get("resume") or {}).get("ats")
     if not ats_obj and (job or {}).get("description"):
@@ -1150,9 +1174,10 @@ def build_autofill_snapshot(packet: dict, profile: dict, job: dict) -> dict:
         "generated_at": store.now(),
         "job": {"title": job.get("title", ""), "company": job.get("company", ""), "url": job.get("url", ""), "location": job.get("location", "")},
         "identity": {
-            "first_name": (profile.get("name") or "").split(" ")[0] if profile.get("name") else "",
-            "last_name": " ".join((profile.get("name") or "").split(" ")[1:]) if profile.get("name") else "",
-            "full_name": profile.get("name", ""),
+            "first_name": first_name,
+            "middle_name": middle_name,
+            "last_name": last_name,
+            "full_name": full_name,
             "email": profile.get("email", ""),
             "phone": profile.get("phone", ""),
             "location": profile.get("location", ""),
@@ -1337,8 +1362,12 @@ def _build_llm_field_context(
         safe_fields.append(item)
 
     addr = profile.get("address") if isinstance(profile.get("address"), dict) else {}
+    p_first, p_middle, p_last, p_full = name_parts(profile)
     profile_summary = {
-        "name": profile.get("name", ""),
+        "name": p_full,
+        "first_name": p_first,
+        "middle_name": p_middle,
+        "last_name": p_last,
         "email": profile.get("email", ""),
         "phone": profile.get("phone", ""),
         "location": profile.get("location", ""),

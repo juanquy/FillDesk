@@ -1078,3 +1078,35 @@ test('site job-search bars are never filled, and a bare "Title" needs employment
   const rJobTitle = M.classify(f({ label: 'Job Title' }), SNAP, {});
   assert.equal(rJobTitle.key, 'exp.title');
 });
+
+test('explicit middle_name and multi-word last_name map accurately without mixing', () => {
+  const compoundSnap = {
+    ...SNAP,
+    identity: {
+      ...SNAP.identity,
+      first_name: 'Maria',
+      middle_name: 'Elena',
+      last_name: 'Garcia de la Cruz',
+      full_name: 'Maria Elena Garcia de la Cruz',
+    },
+  };
+  const rFirst = M.classify(f({ label: 'First Name*' }), compoundSnap, {});
+  assert.equal(rFirst.key, 'identity.first_name');
+  assert.equal(rFirst.value, 'Maria');
+
+  const rMid = M.classify(f({ label: 'Middle Name' }), compoundSnap, {});
+  assert.equal(rMid.key, 'identity.middle_name');
+  assert.equal(rMid.value, 'Elena');
+
+  const rMi = M.classify(f({ label: 'Middle Initial' }), compoundSnap, {});
+  assert.equal(rMi.key, 'identity.middle_name');
+  assert.equal(rMi.value, 'E');
+
+  const rLast = M.classify(f({ label: 'Last Name*' }), compoundSnap, {});
+  assert.equal(rLast.key, 'identity.last_name');
+  assert.equal(rLast.value, 'Garcia de la Cruz');
+
+  const rFull = M.classify(f({ label: 'Full Name' }), compoundSnap, {});
+  assert.equal(rFull.key, 'identity.full_name');
+  assert.equal(rFull.value, 'Maria Elena Garcia de la Cruz');
+});

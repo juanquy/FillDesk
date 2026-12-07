@@ -97,6 +97,9 @@ def _write_json(path: Path, payload: Any) -> None:
 
 DEFAULT_PROFILE: dict[str, Any] = {
     "name": "",
+    "first_name": "",
+    "middle_name": "",
+    "last_name": "",
     "pronouns": "",
     "email": "",
     "phone": "",

@@ -37,7 +37,7 @@
     ['work_authorization', /\b(work (authorization|authorized|authorised)|(legally )?authorized to work|legally authorized|citizen|citizenship|permanent resident|green card|immigration status|visa|sponsor(ship)?|h-?1b|opt\b|stem opt|employment eligibility|i-?9\b|passport)\b/],
     ['age', /\b(age|date of birth|dob\b|birth ?date|born on|year of birth|how old)\b|\b(are|were) you (?:over|under|at least|older than)?\s*1[6-9]\b|\b1[6-9]\s*(?:or older|or above|years of age|years old)\b|\bage requirement\b/],
     ['criminal', /\b(arrest\w*|convict\w*|felon\w*|misdemeanor|misdemeanour|criminal (record|history|background)|incarcerat\w*|court[- ]ordered|dishonorable discharge)\b/],
-    ['legal_declaration', /\b(attest|affirm|hereby|under penalty|declaration|certif\w* (that|the)|sworn|notari\w+|electronic signature|e-signature|signature|initials?|i (certify|agree|consent|acknowledge)|terms (and )?(of )?(use|service)|opt[- ]?in|consent to|authorize (us|the company))\b/],
+    ['legal_declaration', /\b(attest|affirm|hereby|under penalty|declaration|certif\w* (that|the)|sworn|notari\w+|electronic signature|e-signature|signature|(?<!middle )initials?|i (certify|agree|consent|acknowledge)|terms (and )?(of )?(use|service)|opt[- ]?in|consent to|authorize (us|the company))\b/],
     ['health', /\b(health (condition|history|insurance)\w*|medical (history|record|leave)\w*|fmla|workers[- ]?comp|drug (test|screen)|tobacco|smoking|pregnan\w+|family planning|childcare|familial status|marital status|marriage)\b/],
     ['financial_and_credit', /\b(bank account|routing number|credit (check|report|score)|garnish\w*|social security number|ssn|national insurance number|nino|tax id|tin\b|passport number|driver license number|drivers license number)\b/],
   ].map(([category, rx]) => ({ category, rx: new RegExp(rx.source, 'i') }));
@@ -68,6 +68,7 @@
 
     // -- autocomplete attribute is the strongest single signal when present
     { key: 'identity.first_name', rx: /given name|first name|firstname|forename|legal first name/, autocomplete: ['given-name'] },
+    { key: 'identity.middle_name', rx: /middle name|middlename|middle initial|\bmi\b/, autocomplete: ['additional-name'] },
     { key: 'identity.last_name', rx: /family name|last name|surname|lastname|legal last name/, autocomplete: ['family-name'] },
     { key: 'identity.full_name', rx: /(?:^|\s)(full name|your name|applicant name|candidate name|name of applicant|legal name)(?:$|\s)/ },
     { key: 'identity.suffix', rx: /\bsuffix\b/i },
@@ -1204,6 +1205,9 @@
         value = (snap.skills || []).join(', ');
       } else {
         value = resolve(chosen.key, snap);
+      }
+      if (chosen.key === 'identity.middle_name' && /\b(middle\s*initial|\bmi\b)\b/i.test(n) && value && value.length > 1) {
+        value = value[0];
       }
 
       if (!value || /\[needs input\]/i.test(value)) { out.action = 'skip'; out.reason = 'nothing in your profile for ' + chosen.key; out.key = chosen.key; return out; }
