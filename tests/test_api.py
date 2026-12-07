@@ -1603,12 +1603,14 @@ class GeneratedProseIsScrubbed(unittest.TestCase):
         from unittest.mock import patch
         code_forbidden, _ = call("POST", "/api/llm/test_vision", {}, origin="chrome-extension://abc")
         self.assertEqual(code_forbidden, 403)
-        with patch("server.llm.complete", return_value={"vision_ok": True}) as mock_complete:
+        fake = {"ok": True, "results": [{"model": "m1", "ok": True, "echo": {"vision_ok": True}, "elapsed_ms": 12}]}
+        with patch("server.llm.test_models", return_value=fake) as mock_test:
             code, data = call("POST", "/api/llm/test_vision", {}, origin=BASE)
         self.assertEqual(code, 200, data)
         self.assertTrue(data.get("ok"))
         self.assertIn("elapsed_ms", data)
-        self.assertTrue(str(mock_complete.call_args.kwargs.get("image_data_url") or "").startswith("data:image/png;base64,"))
+        self.assertEqual(data["results"][0]["model"], "m1")
+        self.assertTrue(mock_test.call_args.kwargs.get("vision"))
 
     def test_analyze_page_keeps_unlabeled_fields_with_vision_and_returns_canonical_key(self):
         from unittest.mock import patch
@@ -1784,6 +1786,67 @@ class RoadmapUpgradeTests(unittest.TestCase):
             self.assertEqual(res_l, {"mappings": []})
             self.assertIsInstance(seen_oll[0]["format"], dict)
             self.assertEqual(seen_oll[0]["format"]["type"], "object")
+
+    def test_comma_separated_models_fall_over_and_prefer_the_loaded_one(self):
+        from unittest.mock import patch
+        from server import llm as llm_mod
+
+        settings = {"llm": {"provider": "openai", "api_key": "k", "base_url": "https://multi.test/v1",
+                            "model": "Fast-Model-A, Big-Model-B, big-model-b"}}
+        cfg = llm_mod.resolve(settings)
+        self.assertEqual(cfg["models"], ["Fast-Model-A", "Big-Model-B"], "split, trimmed, de-duplicated")
+        self.assertEqual(cfg["model"], "Fast-Model-A")
+
+        clean_env = {k: "" for k in ("FILLDESK_LLM_PROVIDER", "FILLDESK_LLM_API_KEY", "FILLDESK_LLM_MODEL", "FILLDESK_LLM_BASE_URL")}
+        with patch.dict(os.environ, clean_env, clear=False):
+            # 1. No load hint: first model is busy (503) -> falls over to the second.
+            seen = []
+            def busy_first(url, payload, headers, timeout=60):
+                seen.append(payload["model"])
+                if payload["model"] == "Fast-Model-A":
+                    raise llm_mod.LLMError('503 from x: {"error": {"code": "model_busy"}}')
+                return {"choices": [{"message": {"content": '{"ok": true}'}, "finish_reason": "stop"}]}
+            with patch("server.llm.loaded_models", return_value=set()), patch("server.llm._post", side_effect=busy_first):
+                out = llm_mod.complete("s", "u", True, settings=settings)
+            self.assertEqual(out, {"ok": True})
+            self.assertEqual(seen[-1], "Big-Model-B")
+            self.assertIn("Fast-Model-A", seen)
+            self.assertEqual(llm_mod.status(settings)["active_model"], "Big-Model-B")
+
+            # 2. Server reports Qwen4 loaded -> it is tried first, no wasted call.
+            seen.clear()
+            with patch("server.llm.loaded_models", return_value={"big-model-b"}), patch("server.llm._post", side_effect=busy_first):
+                llm_mod.complete("s", "u", True, settings=settings)
+            self.assertEqual(seen, ["Big-Model-B"])
+
+            # 3. Per-model test reports each model, flags busy, and Vision never drops the image.
+            sent_images = []
+            def vision_post(url, payload, headers, timeout=60):
+                content = payload["messages"][1]["content"]
+                has_img = isinstance(content, list)
+                sent_images.append((payload["model"], has_img))
+                if payload["model"] == "Fast-Model-A":
+                    raise llm_mod.LLMError("503 from x: Big-Model-B is loaded and in use")
+                if not has_img:
+                    raise AssertionError("vision probe dropped the image")
+                return {"choices": [{"message": {"content": '{"vision_ok": true}'}, "finish_reason": "stop"}]}
+            with patch("server.llm.loaded_models", return_value={"big-model-b"}), patch("server.llm._post", side_effect=vision_post):
+                res = llm_mod.test_models(vision=True, settings=settings)
+            self.assertTrue(res["ok"])
+            by = {r["model"]: r for r in res["results"]}
+            self.assertTrue(by["Big-Model-B"]["ok"])
+            self.assertTrue(by["Big-Model-B"]["loaded"])
+            self.assertFalse(by["Fast-Model-A"]["ok"])
+            self.assertTrue(by["Fast-Model-A"]["busy"])
+            self.assertTrue(all(img for _m, img in sent_images), "a vision probe was sent without the image")
+
+            # 4. Every model failing surfaces each error.
+            with patch("server.llm.loaded_models", return_value=set()), \
+                 patch("server.llm._post", side_effect=llm_mod.LLMError("401 bad key")):
+                with self.assertRaises(llm_mod.LLMError) as ctx:
+                    llm_mod.complete("s", "u", True, settings=settings)
+            self.assertIn("Fast-Model-A", str(ctx.exception))
+            self.assertIn("Big-Model-B", str(ctx.exception))
 
 
 if __name__ == "__main__":

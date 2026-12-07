@@ -183,32 +183,23 @@ def r_settings_put(api: Api):
 def r_llm_test(api: Api):
     if not api.is_dashboard:
         return fail("dashboard origin only", 403)
-    try:
-        out = llm.complete("Reply with JSON only.", 'Say hello. Return {"ok": true, "greeting": "hi"}', True)
-        return ok({"ok": True, "echo": out, "llm": llm.status()})
-    except llm.LLMError as exc:
-        return ok({"ok": False, "error": str(exc), "llm": llm.status()})
+    res = llm.test_models(vision=False)
+    first = next((r for r in res.get("results", []) if r.get("ok")), None)
+    return ok({"ok": res["ok"], "results": res.get("results", []), "echo": (first or {}).get("echo"),
+               "error": res.get("error") or ("" if res["ok"] else "no model answered"), "llm": llm.status()})
 
 
 @route("POST", "/api/llm/test_vision")
 def r_llm_test_vision(api: Api):
     if not api.is_dashboard:
         return fail("dashboard origin only", 403)
-    import time as _time
-    t0 = _time.monotonic()
-    tiny_png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
-    try:
-        out = llm.complete(
-            "Reply with JSON only.",
-            'Confirm you can receive images. Return {"vision_ok": true}',
-            True,
-            image_data_url=tiny_png,
-        )
-        ms = int((_time.monotonic() - t0) * 1000)
-        return ok({"ok": True, "echo": out, "elapsed_ms": ms, "llm": llm.status()})
-    except llm.LLMError as exc:
-        ms = int((_time.monotonic() - t0) * 1000)
-        return ok({"ok": False, "error": str(exc), "elapsed_ms": ms, "llm": llm.status()})
+    res = llm.test_models(vision=True)
+    results = res.get("results", [])
+    first = next((r for r in results if r.get("ok")), None)
+    return ok({"ok": res["ok"], "results": results, "echo": (first or {}).get("echo"),
+               "elapsed_ms": (first or (results[0] if results else {})).get("elapsed_ms", 0),
+               "error": res.get("error") or ("" if res["ok"] else "no model accepted the image"),
+               "llm": llm.status()})
 
 
 # -- profile -----------------------------------------------------------------

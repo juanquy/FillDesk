@@ -100,16 +100,50 @@ def resolve(settings: dict | None = None) -> dict:
         base_url = base_url or "http://127.0.0.1:11434"
         model = model or ollama_default_model({"base_url": base_url}) or "llama3.1"
 
+    models = model_list(model) or ([model] if model else [])
     return {
         "provider": provider,
         "base_url": base_url,
-        "model": model,
+        "model": models[0] if models else model,
+        "models": models,
         "api_key": key,
         "temperature": s.get("temperature", 0.4),
         "max_tokens": s.get("max_tokens", 8000),
         "no_thinking": bool(s.get("no_thinking", True)),
         "source": "configured",
     }
+
+
+def test_models(vision: bool = False, settings: dict | None = None) -> dict:
+    """Probe every comma-separated model individually (text, or text+image)."""
+    import time as _t
+    base = settings or config.load_settings()
+    cfg = resolve(base)
+    if cfg["provider"] == "none":
+        return {"ok": False, "results": [], "error": "no LLM configured"}
+    loaded = loaded_models(cfg) if len(cfg.get("models") or []) > 1 else set()
+    tiny_png = ("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk"
+                "+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+    results = []
+    for name in cfg.get("models") or [cfg["model"]]:
+        t0 = _t.monotonic()
+        entry: dict[str, Any] = {"model": name, "loaded": (name.lower() in loaded) if loaded else None}
+        try:
+            if vision:
+                echo = _complete_once({**cfg, "model": name, "require_image": True}, "Reply with JSON only.",
+                                      'Confirm you can receive images. Return {"vision_ok": true}',
+                                      True, image_data_url=tiny_png)
+            else:
+                echo = _complete_once({**cfg, "model": name}, "Reply with JSON only.",
+                                      'Say hello. Return {"ok": true, "greeting": "hi"}', True)
+            entry.update({"ok": True, "echo": echo})
+        except LLMError as exc:
+            msg = str(exc)
+            busy = bool(re.search(r"model_busy|model_unavailable|is loaded and in use|\b503\b", msg))
+            entry.update({"ok": False, "busy": busy, "error": msg[:400]})
+        entry["elapsed_ms"] = int((_t.monotonic() - t0) * 1000)
+        results.append(entry)
+    return {"ok": any(r.get("ok") for r in results), "results": results}
 
 
 def ollama_healthy(cfg: dict) -> bool:
@@ -143,7 +177,9 @@ def status(settings: dict | None = None) -> dict:
         detail = "local" if ollama_healthy(cfg) else "configured but not reachable right now"
     return {
         "provider": cfg["provider"],
-        "model": cfg["model"],
+        "model": ", ".join(cfg.get("models") or []) or cfg["model"],
+        "models": cfg.get("models") or ([cfg["model"]] if cfg["model"] else []),
+        "active_model": _LAST_USED.get(cfg["base_url"], ""),
         "base_url": cfg["base_url"],
         "usable": usable,
         "detail": detail,
@@ -299,7 +335,7 @@ def _openai_chat(
                          "chat_template_kwargs": {"enable_thinking": False}})
     variants += [base, no_format, {k: v for k, v in no_format.items() if k != "temperature"},
                  {**no_format, "enable_thinking": False}]
-    if image_data_url:
+    if image_data_url and not cfg.get("require_image"):
         # Fallback without image in case the model/gateway rejects multimodal content
         variants.append({**no_format, "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]})
 
@@ -354,6 +390,64 @@ def _parse_data_url(data_url: str | None) -> tuple[str, str] | None:
     return m.group(1), m.group(2)
 
 
+def model_list(value: Any) -> list[str]:
+    """`"Fast-Model-A, Big-Model-B"` -> both names, in order, de-duplicated."""
+    out: list[str] = []
+    for part in str(value or "").split(","):
+        name = part.strip()
+        if name and name.lower() not in {m.lower() for m in out}:
+            out.append(name)
+    return out
+
+
+_LOADED_CACHE: dict[str, tuple[float, set[str]]] = {}
+_LAST_USED: dict[str, str] = {}
+
+
+def loaded_models(cfg: dict, ttl: float = 30.0) -> set[str]:
+    """Lower-cased ids the OpenAI-compatible gateway reports as currently loaded.
+
+    Single-GPU gateways (vLLM/llama-swap style) keep one model resident and answer
+    503 `model_busy` for the others, so trying the loaded one first saves a round trip.
+    Returns an empty set when the server does not expose load status.
+    """
+    import time as _t
+    if cfg.get("provider") != "openai" or not cfg.get("base_url"):
+        return set()
+    key = cfg["base_url"]
+    hit = _LOADED_CACHE.get(key)
+    if hit and _t.monotonic() - hit[0] < ttl:
+        return hit[1]
+    loaded: set[str] = set()
+    try:
+        req = urllib.request.Request(
+            cfg["base_url"] + "/models",
+            headers={"authorization": f"Bearer {cfg.get('api_key', '')}", "user-agent": USER_AGENT,
+                     "accept": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=6) as resp:
+            data = json.loads(resp.read().decode("utf-8", "ignore"))
+        for m in data.get("data", []) or []:
+            st = m.get("status")
+            val = (st.get("value") if isinstance(st, dict) else st) or ""
+            if str(val).lower() in ("loaded", "running", "ready", "active") and m.get("id"):
+                loaded.add(str(m["id"]).lower())
+    except Exception:  # noqa: BLE001 - load status is a hint, never a requirement
+        loaded = set()
+    _LOADED_CACHE[key] = (_t.monotonic(), loaded)
+    return loaded
+
+
+def ordered_models(cfg: dict) -> list[str]:
+    models = cfg.get("models") or model_list(cfg.get("model"))
+    if len(models) < 2:
+        return models
+    loaded = loaded_models(cfg)
+    if not loaded:
+        return models
+    return [m for m in models if m.lower() in loaded] + [m for m in models if m.lower() not in loaded]
+
+
 def complete(
     system: str,
     user: str,
@@ -363,7 +457,36 @@ def complete(
     json_schema: dict | None = None,
     cache_system: bool = False,
 ) -> Any:
+    """Run one completion, falling over across comma-separated models in Settings → Model."""
     cfg = resolve(settings)
+    if cfg["provider"] == "none":
+        raise LLMError("no LLM configured")
+    models = ordered_models(cfg)
+    if len(models) <= 1:
+        out = _complete_once(cfg, system, user, expect_json, image_data_url, json_schema, cache_system)
+        _LAST_USED[cfg["base_url"]] = cfg["model"]
+        return out
+    errors: list[str] = []
+    for name in models:
+        try:
+            out = _complete_once({**cfg, "model": name}, system, user, expect_json,
+                                 image_data_url, json_schema, cache_system)
+            _LAST_USED[cfg["base_url"]] = name
+            return out
+        except LLMError as exc:
+            errors.append(f"{name}: {str(exc)[:220]}")
+    raise LLMError("all models failed — " + " | ".join(errors))
+
+
+def _complete_once(
+    cfg: dict,
+    system: str,
+    user: str,
+    expect_json: bool = True,
+    image_data_url: str | None = None,
+    json_schema: dict | None = None,
+    cache_system: bool = False,
+) -> Any:
     provider = cfg["provider"]
     if provider == "none":
         raise LLMError("no LLM configured")
@@ -421,7 +544,7 @@ def complete(
             attempts.append((bool(parsed_img), False, bool(cache_system)))
         if cache_system:
             attempts.append((bool(parsed_img), False, False))
-        if parsed_img:
+        if parsed_img and not cfg.get("require_image"):
             attempts.append((False, False, False))
 
         data = None
@@ -470,7 +593,7 @@ def complete(
         attempts_g = [(bool(parsed_img), has_schema)]
         if has_schema:
             attempts_g.append((bool(parsed_img), False))
-        if parsed_img:
+        if parsed_img and not cfg.get("require_image"):
             attempts_g.append((False, False))
         data = None
         last_err_g: LLMError | None = None
@@ -512,7 +635,7 @@ def complete(
         attempts_o = [(bool(parsed_img), has_schema)]
         if has_schema:
             attempts_o.append((bool(parsed_img), False))
-        if parsed_img:
+        if parsed_img and not cfg.get("require_image"):
             attempts_o.append((False, False))
         data = None
         last_err_o: LLMError | None = None

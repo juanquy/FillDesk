@@ -1026,23 +1026,45 @@ if (alertTestBtn) {
   };
 }
 
+function formatModelTest(r, vision) {
+  const rows = (r.results || []).map((x) => {
+    const secs = ((x.elapsed_ms || 0) / 1000).toFixed(1) + 's';
+    const loaded = x.loaded === true ? ' · loaded' : (x.loaded === false ? ' · not loaded' : '');
+    if (x.ok) return `✓ ${x.model} — ${vision ? 'accepts images' : 'answered'} in ${secs}${loaded}`;
+    if (x.busy) return `⏸ ${x.model} — busy: server has another model loaded (${secs})${loaded}\n    ${x.error || ''}`;
+    return `✗ ${x.model} — failed in ${secs}${loaded}\n    ${x.error || ''}`;
+  });
+  if (!rows.length && r.error) rows.push('✗ ' + r.error);
+  const llm = r.llm || {};
+  const tail = llm.active_model ? `\n\nLast model used for real work: ${llm.active_model}` : '';
+  return rows.join('\n') + tail;
+}
+
+function modelTestToast(r, vision) {
+  const res = r.results || [];
+  const okN = res.filter((x) => x.ok).length;
+  if (!okN) return toast(vision ? 'Vision test failed on every model — see output.' : 'No model answered — see output.', 'err');
+  const label = vision ? 'accept images' : 'answered';
+  toast(res.length > 1 ? `${okN} of ${res.length} models ${label}.` : (vision ? `Vision works (${res[0].elapsed_ms || 0}ms).` : 'Model answered.'), okN === res.length ? 'ok' : 'warn');
+}
+
 $('#s-test').onclick = async () => {
-  $('#s-test-out').textContent = 'contacting model…';
+  $('#s-test-out').textContent = 'contacting each model…';
   try {
     const r = await api('/api/llm/test', { method: 'POST', json: {} });
-    $('#s-test-out').textContent = JSON.stringify(r, null, 2);
-    toast(r.ok ? 'Model answered.' : 'Model failed — see output.', r.ok ? 'ok' : 'err');
+    $('#s-test-out').textContent = formatModelTest(r, false);
+    modelTestToast(r, false);
   } catch (e) { $('#s-test-out').textContent = e.message; toast(e.message, 'err'); }
   loadStatus();
 };
 
 if ($('#s-test-vision')) {
   $('#s-test-vision').onclick = async () => {
-    $('#s-test-out').textContent = 'sending test image to model…';
+    $('#s-test-out').textContent = 'sending a test image to each model…';
     try {
       const r = await api('/api/llm/test_vision', { method: 'POST', json: {} });
-      $('#s-test-out').textContent = JSON.stringify(r, null, 2);
-      toast(r.ok ? `Vision works (${r.elapsed_ms || 0}ms).` : 'Vision test failed — see output.', r.ok ? 'ok' : 'err');
+      $('#s-test-out').textContent = formatModelTest(r, true);
+      modelTestToast(r, true);
     } catch (e) { $('#s-test-out').textContent = e.message; toast(e.message, 'err'); }
   };
 }
