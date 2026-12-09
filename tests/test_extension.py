@@ -695,8 +695,10 @@ class DocsImages(unittest.TestCase):
         for path in (ROOT / "docs" / "img").glob("*"):
             self.assertLess(path.stat().st_size, 400 * 1024,
                             f"{path.name} is large enough to be an uncropped desktop shot")
-            self.assertLess(max(Image.open(path).size) if path.suffix == ".png" else 0, 3000,
-                            f"{path.name} looks like an uncropped screenshot")
+            if Image is not None and path.suffix == ".png":
+                with Image.open(path) as im:
+                    self.assertLess(max(im.size), 3000,
+                                    f"{path.name} looks like an uncropped screenshot")
 
 
 class HumanInTheLoopTests(unittest.TestCase):

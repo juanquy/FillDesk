@@ -128,7 +128,10 @@ def provider_strings() -> list[str]:
 
 
 def username_string() -> str:
-    return Path.home().name
+    name = Path.home().name
+    if name.lower() in {"root", "runner", "nobody", "ci", "ubuntu", "debian", "alpine"}:
+        return ""
+    return name
 
 
 class History(unittest.TestCase):
