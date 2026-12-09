@@ -1,4 +1,5 @@
 # CI on Neo (Radicle CI, sandboxed): runs FillDesk's full test suite.
+# Trigger Neo CI check.
 shell: |
   python3 --version
   node --version || true
