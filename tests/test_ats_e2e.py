@@ -90,6 +90,7 @@ MOCK_SNAPSHOT = {
     "education": [
         {"school": "State University", "degree": "BS Computer Science", "end": "2019"}
     ],
+    "skills": ["Microsoft 365 & Cloud Administration", "Kubernetes", "Terraform", "Python"],
     "answers": [],
     "docs": {
         "resume_pdf": "/api/packets/pkt_e2e_1/file?fmt=pdf&type=resume",
@@ -457,6 +458,100 @@ GREENHOUSE_COMBINED_FIXTURE_HTML = """<!doctype html>
 """
 
 
+WORKDAY_SKILLS_FIXTURE_HTML = """<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Apply — Systems Engineer (Workday)</title>
+  <style>
+    body { font-family: sans-serif; padding: 24px; }
+    .wd-prompt { border: 1px solid #999; max-width: 360px; padding: 8px; }
+    .chip { display: inline-block; background: #eef; padding: 3px 8px; margin: 2px; border-radius: 12px; }
+    [role="option"] { padding: 6px; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <h1>My Experience</h1>
+  <form id="wd-form">
+    <div data-automation-id="formField-skills">
+      <h3>Skills</h3>
+      <label for="wd-skills">Type to Add Skills</label>
+      <div id="selected-skills"></div>
+      <div class="wd-prompt" data-automation-id="multiselectInputContainer">
+        <input id="wd-skills" type="text" placeholder="Search" role="combobox" aria-haspopup="listbox" aria-controls="wd-skill-list">
+        <div id="wd-skill-list" role="listbox" data-automation-id="promptList">
+          <div role="option">No Items.</div>
+        </div>
+      </div>
+    </div>
+  </form>
+  <pre id="__e2e_report"></pre>
+  <script>
+    const TAXONOMY = ['Microsoft 365', 'Cloud Administration', 'Kubernetes', 'Terraform', 'Python'];
+    const input = document.getElementById('wd-skills');
+    const list = document.getElementById('wd-skill-list');
+    const selected = [];
+    function renderList(q) {
+      const ql = String(q || '').trim().toLowerCase();
+      list.innerHTML = '';
+      if (!ql || ql.includes(',')) {
+        const d = document.createElement('div');
+        d.setAttribute('role', 'option');
+        d.textContent = 'No Items.';
+        list.appendChild(d);
+        return;
+      }
+      const hits = TAXONOMY.filter((s) => s.toLowerCase().includes(ql));
+      if (!hits.length) {
+        const d = document.createElement('div');
+        d.setAttribute('role', 'option');
+        d.textContent = 'No Items.';
+        list.appendChild(d);
+        return;
+      }
+      for (const h of hits) {
+        const opt = document.createElement('div');
+        opt.setAttribute('role', 'option');
+        opt.setAttribute('data-automation-id', 'promptOption');
+        opt.textContent = h;
+        opt.addEventListener('click', () => {
+          if (!selected.includes(h)) {
+            selected.push(h);
+            const chip = document.createElement('span');
+            chip.className = 'chip';
+            chip.textContent = h;
+            document.getElementById('selected-skills').appendChild(chip);
+          }
+        });
+        list.appendChild(opt);
+      }
+    }
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') renderList(input.value);
+    });
+    input.addEventListener('input', () => renderList(input.value));
+  </script>
+  __SHIM__
+  <script src="/ext/matcher.js"></script>
+  <script src="/ext/datepicker.js"></script>
+  <script src="/ext/content.js"></script>
+  <script>
+    setTimeout(async () => {
+      const fn = window.__E2E_LISTENERS[0];
+      if (fn) {
+        await new Promise((resolve) => fn({ type: 'run' }, {}, resolve));
+      }
+      document.getElementById('__e2e_report').textContent = JSON.stringify({
+        selected,
+        search_leftover: document.getElementById('wd-skills').value,
+      });
+    }, 350);
+  </script>
+</body>
+</html>
+"""
+
+
 class FixtureHandler(http.server.BaseHTTPRequestHandler):
     def log_message(self, format, *args):
         return
@@ -486,6 +581,13 @@ class FixtureHandler(http.server.BaseHTTPRequestHandler):
             return
         if path == "/careaccess/jobs/4464514009":
             body = GREENHOUSE_COMBINED_FIXTURE_HTML.replace("__SHIM__", chrome_shim_script()).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if path == "/apply/workday-skills":
+            body = WORKDAY_SKILLS_FIXTURE_HTML.replace("__SHIM__", chrome_shim_script()).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.end_headers()
@@ -589,6 +691,14 @@ class AtsFixtureE2ETests(unittest.TestCase):
         self.assertTrue(rep["has_resp"])
         self.assertTrue(rep["has_req"])
         self.assertFalse(rep["has_form_noise"], "mainText should prefer .job__description over form container")
+
+    def test_workday_multi_skill_prompt_adds_individual_chips(self):
+        rep = self._run_fixture("/apply/workday-skills")
+        self.assertIn("Kubernetes", rep["selected"])
+        self.assertIn("Terraform", rep["selected"])
+        self.assertIn("Python", rep["selected"])
+        self.assertIn("Microsoft 365", rep["selected"])
+        self.assertEqual(rep["search_leftover"], "")
 
 
 if __name__ == "__main__":

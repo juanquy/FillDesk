@@ -562,6 +562,8 @@
     const type = (el.getAttribute('type') || '').toLowerCase();
     if (type === 'search' || (el.getAttribute('role') || '').toLowerCase() === 'searchbox') return true;
     if (closestDeep(el, '[role="search"], form[role="search"], [class*="search-bar" i], [class*="searchbar" i], [class*="job-search" i], [id*="job-search" i], [class*="jobsearch" i]')) return true;
+    // Never skip Workday / ATS form prompt search boxes (e.g. "Type to Add Skills" with placeholder="Search").
+    if (closestDeep(el, '[data-automation-id*="formField" i], [data-automation-id*="prompt" i], [data-automation-id*="skills" i], [data-automation-id*="multiselect" i]')) return false;
     const own = clean([
       el.getAttribute('placeholder') || '', el.getAttribute('aria-label') || '', el.getAttribute('name') || '',
       el.id || '', el.getAttribute('title') || '',
@@ -1071,6 +1073,168 @@
     return false;
   }
 
+  function isMultiSkillInput(desc, context) {
+    if (!desc || !desc.el) return false;
+    if (context !== 'skills' && !/\btype to add skills\b/i.test(desc.label || '')) return false;
+    const el = desc.el;
+    if (el.tagName === 'TEXTAREA') return false;
+    const ph = clean(el.getAttribute('placeholder') || '');
+    const role = (el.getAttribute('role') || '').toLowerCase();
+    return Boolean(
+      desc.isCustomCombobox ||
+      role === 'combobox' ||
+      el.hasAttribute('aria-haspopup') ||
+      /^(search|type to add|add skill)/i.test(ph) ||
+      /type to add/i.test(desc.label || '') ||
+      closestDeep(el, '[data-automation-id*="multiselect" i], [data-automation-id*="prompt" i], [data-automation-id*="skills" i]')
+    );
+  }
+
+  function skillQueryVariants(skill) {
+    const base = clean(skill);
+    if (!base) return [];
+    const out = [base];
+    if (/[&/|()]/.test(base)) {
+      for (const part of base.split(/[&/|()]+/)) {
+        const p = clean(part);
+        if (p.length >= 2 && !out.some((x) => x.toLowerCase() === p.toLowerCase())) out.push(p);
+      }
+    }
+    return out;
+  }
+
+  async function fillMultiSkillPrompt(desc, value) {
+    const el = desc.el;
+    const rawList = (state.snapshot && Array.isArray(state.snapshot.skills) && state.snapshot.skills.length)
+      ? state.snapshot.skills
+      : String(value || '').split(/[,;]+/);
+    const skills = [];
+    for (const s of rawList) {
+      const t = clean(s);
+      if (t && !skills.some((x) => x.toLowerCase() === t.toLowerCase())) skills.push(t);
+    }
+    if (!skills.length) return false;
+
+    // Prioritize skills that match terms from the tailored ATS report when available.
+    const matchedTerms = new Set(
+      ((state.snapshot && state.snapshot.ats && state.snapshot.ats.matched) || [])
+        .map((m) => String((m && m.term) || m || '').toLowerCase())
+        .filter(Boolean)
+    );
+    if (matchedTerms.size) {
+      skills.sort((a, b) => {
+        const ah = matchedTerms.has(a.toLowerCase()) ? 1 : 0;
+        const bh = matchedTerms.has(b.toLowerCase()) ? 1 : 0;
+        return bh - ah;
+      });
+    }
+
+    const optionSelector = '[role="option"], [data-automation-id="promptOption"], [data-automation-id="menuItem"], [class*="option-item"], [class*="SelectOption"], li[data-value], li[role="option"]';
+    const listboxSelector = '[role="listbox"], [role="menu"], [data-automation-id="select-menu"], [data-automation-id="promptList"], [class*="SelectMenu"], [class*="popover"]';
+    const root = (el.getRootNode && el.getRootNode()) || document;
+    const controls = el.getAttribute('aria-controls') || el.getAttribute('aria-owns');
+    const isEmptyPlaceholderOpt = (txt) => /^(no items\.?|no results\.?|no matches\.?|loading\.{0,3})$/i.test(clean(txt));
+
+    const findSkillOptions = () => {
+      const seen = new Set();
+      const out = [];
+      const collect = (scope) => {
+        if (!scope) return;
+        for (const o of queryAllDeep(optionSelector, scope)) {
+          if (!isVisible(o) || o.hasAttribute('aria-haspopup') || seen.has(o)) continue;
+          const t = clean(o.textContent || o.getAttribute('data-value') || '');
+          if (!t || isEmptyPlaceholderOpt(t)) continue;
+          seen.add(o);
+          out.push(o);
+        }
+      };
+      if (controls) {
+        const c = (root.getElementById && root.getElementById(controls)) || document.getElementById(controls);
+        if (c && isVisible(c)) collect(c);
+      }
+      if (!out.length) {
+        for (const lb of queryAllDeep(listboxSelector).filter(isVisible)) {
+          collect(lb);
+          if (out.length) break;
+        }
+      }
+      if (!out.length) {
+        const local = closestDeep(el, '[data-automation-id*="formField" i], [data-automation-id*="multiselect" i], [data-automation-id*="prompt" i], [class*="select" i]');
+        if (local) collect(local);
+      }
+      return out;
+    };
+
+    const isPromptMode = Boolean(
+      el.hasAttribute('aria-haspopup') ||
+      el.getAttribute('role') === 'combobox' ||
+      closestDeep(el, '[data-automation-id*="prompt" i], [data-automation-id*="multiselect" i]')
+    );
+
+    let added = 0;
+    const maxToAdd = Math.min(10, skills.length);
+    for (const skill of skills.slice(0, 15)) {
+      if (added >= maxToAdd) break;
+      let skillAdded = false;
+      for (const query of skillQueryVariants(skill)) {
+        if (el.focus) el.focus({ preventScroll: true });
+        setNativeValue(el, query, false);
+        el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true, composed: true }));
+        el.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true, composed: true }));
+
+        let optionEls = [];
+        for (let attempt = 0; attempt < 4; attempt++) {
+          await sleep(attempt === 0 ? 180 : 120);
+          optionEls = findSkillOptions();
+          if (optionEls.length) break;
+        }
+
+        if (optionEls.length) {
+          const opts = optionEls.map((o) => ({
+            label: clean(o.textContent) || o.getAttribute('data-value') || '',
+            value: o.getAttribute('data-value') || clean(o.textContent) || '',
+          }));
+          let idx = M.matchOption(opts, query, 'skills');
+          if (idx < 0) {
+            const qLow = query.toLowerCase();
+            idx = opts.findIndex((o) => o.label.toLowerCase() === qLow || o.label.toLowerCase().includes(qLow));
+          }
+          if (idx >= 0 && optionEls[idx]) {
+            const target = optionEls[idx];
+            const innerCb = target.querySelector && target.querySelector('input[type="checkbox"]');
+            const alreadyChecked = target.getAttribute('aria-selected') === 'true' ||
+              target.getAttribute('aria-checked') === 'true' ||
+              !!target.checked ||
+              !!(innerCb && innerCb.checked);
+            if (!alreadyChecked) {
+              target.scrollIntoView({ block: 'nearest' });
+              target.click();
+              await sleep(100);
+            }
+            added++;
+            skillAdded = true;
+            break;
+          }
+        } else if (!isPromptMode) {
+          // Free-form tag/chip input without async dropdown: Enter already submitted the tag.
+          added++;
+          skillAdded = true;
+          break;
+        }
+      }
+      if (!skillAdded) {
+        setNativeValue(el, '', false);
+      }
+      await sleep(60);
+    }
+
+    setNativeValue(el, '', false);
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    el.dispatchEvent(new FocusEvent('blur', { bubbles: true, composed: true }));
+    if (typeof el.blur === 'function') el.blur();
+    return added > 0;
+  }
+
   function fillRadio(desc, value, context) {
     const items = desc.radioLabels || [];
     const ctx = context || desc.context || desc.key;
@@ -1382,6 +1546,7 @@
   }
 
   async function applyFieldValue(desc, value, context) {
+    if (isMultiSkillInput(desc, context)) return await fillMultiSkillPrompt(desc, value);
     if (desc.kind === 'select') return await fillSelect(desc, value, context);
     if (desc.kind === 'radio') return fillRadio(desc, value, context);
     if (desc.kind === 'checkbox') return fillCheckbox(desc, value);
@@ -1761,7 +1926,7 @@
     if (results.uploaded > 0) {
       await sleep(1500);
       for (const item of nonUploads) {
-        if (item.decision.action === 'fill' && item.desc.el) {
+        if (item.decision.action === 'fill' && item.desc.el && !isMultiSkillInput(item.desc, item.decision.key)) {
           const el = item.desc.el;
           if (document.contains(el)) {
             const isText = el.tagName === 'INPUT' || el.tagName === 'TEXTAREA';
