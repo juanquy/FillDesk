@@ -1875,6 +1875,51 @@ class RoadmapUpgradeTests(unittest.TestCase):
         finally:
             store.save_profile(orig)
 
+    def test_automatic_fallback_endpoint_failover_and_active_status(self):
+        from unittest.mock import patch
+        from server import llm as llm_mod
+
+        settings = {"llm": {
+            "provider": "openai",
+            "api_key": "k",
+            "base_url": "https://primary.test/v1",
+            "model": "primary-model",
+            "fallback_base_url": "http://127.0.0.1:18080/v1",
+            "fallback_model": "local-fallback-model",
+        }}
+        clean_env = {k: "" for k in ("FILLDESK_LLM_PROVIDER", "FILLDESK_LLM_API_KEY", "FILLDESK_LLM_MODEL", "FILLDESK_LLM_BASE_URL")}
+        with patch.dict(os.environ, clean_env, clear=False):
+            llm_mod._ACTIVE_STATE.clear()
+            llm_mod._LAST_USED.clear()
+
+            # 1. Primary fails -> fails over automatically to fallback_base_url
+            def primary_down_fallback_up(url, payload, headers, timeout=60):
+                if url.startswith("https://primary.test"):
+                    raise llm_mod.LLMError("timeout")
+                return {"choices": [{"message": {"content": '{"ok": true}'}, "finish_reason": "stop"}]}
+
+            with patch("server.llm.loaded_models", return_value=set()), \
+                 patch("server.llm._post", side_effect=primary_down_fallback_up):
+                res = llm_mod.complete("s", "u", True, settings=settings)
+            self.assertEqual(res, {"ok": True})
+            st = llm_mod.status(settings)
+            self.assertEqual(st["active_role"], "fallback")
+            self.assertEqual(st["active_model"], "local-fallback-model")
+            self.assertEqual(st["active_base_url"], "http://127.0.0.1:18080/v1")
+
+            # 2. test_models probes both primary and fallback and updates active_role when primary recovers
+            def both_up(url, payload, headers, timeout=60):
+                return {"choices": [{"message": {"content": '{"ok": true}'}, "finish_reason": "stop"}]}
+
+            with patch("server.llm.loaded_models", return_value=set()), \
+                 patch("server.llm._post", side_effect=both_up):
+                tr = llm_mod.test_models(vision=False, settings=settings)
+            self.assertTrue(tr["ok"])
+            self.assertEqual([r["role"] for r in tr["results"]], ["primary", "fallback"])
+            st2 = llm_mod.status(settings)
+            self.assertEqual(st2["active_role"], "primary")
+            self.assertEqual(st2["active_model"], "primary-model")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

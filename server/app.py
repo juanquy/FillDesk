@@ -163,6 +163,7 @@ def r_settings_get(api: Api):
         return fail("dashboard or extension origin only", 403)
     s = config.load_settings()
     s["llm"]["api_key"] = "***" if s["llm"].get("api_key") else ""
+    s["llm"]["fallback_api_key"] = "***" if s["llm"].get("fallback_api_key") else ""
     s["alerts"]["status"] = notify.status()
     return ok(s)
 
@@ -174,6 +175,8 @@ def r_settings_put(api: Api):
     patch = api.json() or {}
     if not (patch.get("llm") or {}).get("api_key"):
         patch.get("llm", {}).pop("api_key", None)  # never blank a stored key with the *** mask
+    if not (patch.get("llm") or {}).get("fallback_api_key"):
+        patch.get("llm", {}).pop("fallback_api_key", None)
     if isinstance(patch.get("alerts"), dict):
         patch["alerts"].pop("status", None)
     return ok(config.save_settings(patch))

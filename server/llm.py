@@ -114,35 +114,82 @@ def resolve(settings: dict | None = None) -> dict:
     }
 
 
+def resolve_fallback(settings: dict | None = None) -> dict | None:
+    """Return an OpenAI-compatible fallback endpoint config if `fallback_base_url` is set."""
+    s = ((settings or config.load_settings()).get("llm") or {})
+    fb_base = str(s.get("fallback_base_url") or "").strip().rstrip("/")
+    fb_model_raw = str(s.get("fallback_model") or "").strip()
+    if not fb_base:
+        return None
+    fb_models = model_list(fb_model_raw) or ([fb_model_raw] if fb_model_raw else [])
+    return {
+        "provider": "openai",
+        "base_url": fb_base,
+        "model": fb_models[0] if fb_models else "",
+        "models": fb_models,
+        "api_key": str(s.get("fallback_api_key") or "").strip(),
+        "temperature": s.get("temperature", 0.4),
+        "max_tokens": s.get("max_tokens", 8000),
+        "no_thinking": bool(s.get("no_thinking", True)),
+        "source": "fallback",
+    }
+
+
 def test_models(vision: bool = False, settings: dict | None = None) -> dict:
-    """Probe every comma-separated model individually (text, or text+image)."""
+    """Probe every configured primary and fallback model individually (text, or text+image)."""
     import time as _t
     base = settings or config.load_settings()
     cfg = resolve(base)
-    if cfg["provider"] == "none":
+    fb = resolve_fallback(base)
+    if cfg["provider"] == "none" and not fb:
         return {"ok": False, "results": [], "error": "no LLM configured"}
-    loaded = loaded_models(cfg) if len(cfg.get("models") or []) > 1 else set()
     tiny_png = ("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk"
                 "+A8AAQUBAScY42YAAAAASUVORK5CYII=")
     results = []
-    for name in cfg.get("models") or [cfg["model"]]:
-        t0 = _t.monotonic()
-        entry: dict[str, Any] = {"model": name, "loaded": (name.lower() in loaded) if loaded else None}
-        try:
-            if vision:
-                echo = _complete_once({**cfg, "model": name, "require_image": True}, "Reply with JSON only.",
-                                      'Confirm you can receive images. Return {"vision_ok": true}',
-                                      True, image_data_url=tiny_png)
-            else:
-                echo = _complete_once({**cfg, "model": name}, "Reply with JSON only.",
-                                      'Say hello. Return {"ok": true, "greeting": "hi"}', True)
-            entry.update({"ok": True, "echo": echo})
-        except LLMError as exc:
-            msg = str(exc)
-            busy = bool(re.search(r"model_busy|model_unavailable|is loaded and in use|\b503\b", msg))
-            entry.update({"ok": False, "busy": busy, "error": msg[:400]})
-        entry["elapsed_ms"] = int((_t.monotonic() - t0) * 1000)
-        results.append(entry)
+
+    def _probe_group(group_cfg: dict, role: str) -> None:
+        models = group_cfg.get("models") or ([group_cfg["model"]] if group_cfg.get("model") else [])
+        loaded = loaded_models(group_cfg) if len(models) > 1 else set()
+        for name in models:
+            t0 = _t.monotonic()
+            entry: dict[str, Any] = {
+                "role": role,
+                "base_url": group_cfg.get("base_url", ""),
+                "model": name,
+                "loaded": (name.lower() in loaded) if loaded else None,
+            }
+            try:
+                if vision:
+                    echo = _complete_once(
+                        {**group_cfg, "model": name, "require_image": True},
+                        "Reply with JSON only.",
+                        'Confirm you can receive images. Return {"vision_ok": true}',
+                        True,
+                        image_data_url=tiny_png,
+                    )
+                else:
+                    echo = _complete_once(
+                        {**group_cfg, "model": name},
+                        "Reply with JSON only.",
+                        'Say hello. Return {"ok": true, "greeting": "hi"}',
+                        True,
+                    )
+                entry.update({"ok": True, "echo": echo})
+            except LLMError as exc:
+                msg = str(exc)
+                busy = bool(re.search(r"model_busy|model_unavailable|is loaded and in use|\b503\b", msg))
+                entry.update({"ok": False, "busy": busy, "error": msg[:400]})
+            entry["elapsed_ms"] = int((_t.monotonic() - t0) * 1000)
+            results.append(entry)
+
+    if cfg["provider"] != "none":
+        _probe_group(cfg, "primary")
+    if fb:
+        _probe_group(fb, "fallback")
+    first_ok = next((r for r in results if r.get("ok")), None)
+    if first_ok:
+        _LAST_USED[first_ok["base_url"]] = first_ok["model"]
+        _ACTIVE_STATE.update({"role": first_ok["role"], "model": first_ok["model"], "base_url": first_ok["base_url"]})
     return {"ok": any(r.get("ok") for r in results), "results": results}
 
 
@@ -166,21 +213,44 @@ def ollama_default_model(cfg: dict) -> str:
 
 def status(settings: dict | None = None) -> dict:
     cfg = resolve(settings)
-    usable = cfg["provider"] != "none"
+    fb = resolve_fallback(settings)
+    usable = cfg["provider"] != "none" or bool(fb)
     detail = ""
-    if cfg["provider"] == "none":
+    if not usable:
         detail = (
             "No model configured. Packet generation falls back to templates + your boilerplate answers, "
             "which is still faster than typing everything. Set an API key in Settings to enable drafting."
         )
     elif cfg["provider"] == "ollama":
         detail = "local" if ollama_healthy(cfg) else "configured but not reachable right now"
+
+    primary_models = cfg.get("models") or ([cfg["model"]] if cfg.get("model") else [])
+    active_role = _ACTIVE_STATE.get("role", "")
+    active_model = _ACTIVE_STATE.get("model", "") or _LAST_USED.get(cfg["base_url"], "")
+    active_base = _ACTIVE_STATE.get("base_url", "")
+    if not active_model and primary_models:
+        active_role = "primary"
+        active_model = primary_models[0]
+        active_base = cfg["base_url"]
+    elif not active_model and fb and fb.get("model"):
+        active_role = "fallback"
+        active_model = fb["model"]
+        active_base = fb["base_url"]
+
     return {
         "provider": cfg["provider"],
-        "model": ", ".join(cfg.get("models") or []) or cfg["model"],
-        "models": cfg.get("models") or ([cfg["model"]] if cfg["model"] else []),
-        "active_model": _LAST_USED.get(cfg["base_url"], ""),
+        "model": ", ".join(primary_models) or cfg["model"],
+        "models": primary_models,
+        "active_model": active_model,
+        "active_role": active_role,
+        "active_base_url": active_base,
+        "active_confirmed": bool(_ACTIVE_STATE.get("model")),
         "base_url": cfg["base_url"],
+        "fallback": {
+            "base_url": fb["base_url"],
+            "model": ", ".join(fb.get("models") or []) or fb.get("model", ""),
+            "models": fb.get("models") or [],
+        } if fb else None,
         "usable": usable,
         "detail": detail,
         "has_key": bool(cfg["api_key"]),
@@ -402,6 +472,7 @@ def model_list(value: Any) -> list[str]:
 
 _LOADED_CACHE: dict[str, tuple[float, set[str]]] = {}
 _LAST_USED: dict[str, str] = {}
+_ACTIVE_STATE: dict[str, str] = {}
 
 
 def loaded_models(cfg: dict, ttl: float = 30.0) -> set[str]:
@@ -448,6 +519,27 @@ def ordered_models(cfg: dict) -> list[str]:
     return [m for m in models if m.lower() in loaded] + [m for m in models if m.lower() not in loaded]
 
 
+def _run_group(group_cfg: dict, role: str, system: str, user: str, expect_json: bool,
+               image_data_url: str | None, json_schema: dict | None, cache_system: bool) -> Any:
+    models = ordered_models(group_cfg)
+    if len(models) <= 1:
+        out = _complete_once(group_cfg, system, user, expect_json, image_data_url, json_schema, cache_system)
+        _LAST_USED[group_cfg["base_url"]] = group_cfg["model"]
+        _ACTIVE_STATE.update({"role": role, "model": group_cfg["model"], "base_url": group_cfg["base_url"]})
+        return out
+    errors: list[str] = []
+    for name in models:
+        try:
+            out = _complete_once({**group_cfg, "model": name}, system, user, expect_json,
+                                 image_data_url, json_schema, cache_system)
+            _LAST_USED[group_cfg["base_url"]] = name
+            _ACTIVE_STATE.update({"role": role, "model": name, "base_url": group_cfg["base_url"]})
+            return out
+        except LLMError as exc:
+            errors.append(f"{name}: {str(exc)[:220]}")
+    raise LLMError(" | ".join(errors))
+
+
 def complete(
     system: str,
     user: str,
@@ -457,25 +549,28 @@ def complete(
     json_schema: dict | None = None,
     cache_system: bool = False,
 ) -> Any:
-    """Run one completion, falling over across comma-separated models in Settings → Model."""
+    """Run one completion across primary models, failing over automatically to fallback_base_url if set."""
     cfg = resolve(settings)
-    if cfg["provider"] == "none":
+    fb = resolve_fallback(settings)
+    if cfg["provider"] == "none" and not fb:
         raise LLMError("no LLM configured")
-    models = ordered_models(cfg)
-    if len(models) <= 1:
-        out = _complete_once(cfg, system, user, expect_json, image_data_url, json_schema, cache_system)
-        _LAST_USED[cfg["base_url"]] = cfg["model"]
-        return out
-    errors: list[str] = []
-    for name in models:
+
+    primary_err: LLMError | None = None
+    if cfg["provider"] != "none":
         try:
-            out = _complete_once({**cfg, "model": name}, system, user, expect_json,
-                                 image_data_url, json_schema, cache_system)
-            _LAST_USED[cfg["base_url"]] = name
-            return out
+            return _run_group(cfg, "primary", system, user, expect_json, image_data_url, json_schema, cache_system)
         except LLMError as exc:
-            errors.append(f"{name}: {str(exc)[:220]}")
-    raise LLMError("all models failed — " + " | ".join(errors))
+            primary_err = exc
+
+    if fb:
+        try:
+            return _run_group(fb, "fallback", system, user, expect_json, image_data_url, json_schema, cache_system)
+        except LLMError as fb_exc:
+            if primary_err:
+                raise LLMError(f"primary failed ({primary_err}) | fallback failed ({fb_exc})") from fb_exc
+            raise LLMError(f"fallback failed ({fb_exc})") from fb_exc
+
+    raise primary_err or LLMError("no LLM configured")
 
 
 def _complete_once(

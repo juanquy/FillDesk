@@ -106,8 +106,24 @@ async function loadStatus() {
   try {
     const s = await api('/api/status');
     const llm = $('#pill-llm');
-    llm.textContent = s.llm.provider === 'none' ? 'rule-based writing' : `${s.llm.provider} · ${s.llm.model}`;
-    llm.className = 'pill ' + (s.llm.provider === 'none' ? 'warn' : 'ok');
+    const activeName = s.llm.active_model || s.llm.model;
+    const roleTag = s.llm.active_role === 'fallback' ? ' [fallback]' : '';
+    llm.textContent = !s.llm.usable ? 'rule-based writing' : `${s.llm.provider} · ${activeName}${roleTag}`;
+    llm.className = 'pill ' + (!s.llm.usable ? 'warn' : (s.llm.active_role === 'fallback' ? 'warn' : 'ok'));
+    const activeBox = $('#s-active-model');
+    if (activeBox) {
+      if (!s.llm.usable) {
+        activeBox.className = 'callout warn';
+        activeBox.textContent = 'Active model in charge: none (rule-based writing only).';
+      } else {
+        const isFb = s.llm.active_role === 'fallback';
+        const roleLabel = isFb ? 'Fallback (failover active)' : 'Primary';
+        const baseLabel = s.llm.active_base_url || s.llm.base_url || s.llm.provider;
+        const confirmed = s.llm.active_confirmed ? 'last answered' : 'selected';
+        activeBox.className = 'callout ' + (isFb ? 'warn' : 'ok');
+        activeBox.textContent = `Model in charge right now: ${roleLabel} · ${activeName} (${baseLabel}) — ${confirmed}`;
+      }
+    }
     const pr = $('#pill-profile');
     pr.textContent = `profile ${s.profile.score}%`;
     pr.className = 'pill ' + (s.profile.score >= 80 ? 'ok' : s.profile.score >= 45 ? 'warn' : 'bad');
@@ -965,6 +981,8 @@ async function loadSettings() {
   $('#s-provider').value = s.llm.provider; $('#s-model').value = s.llm.model;
   $('#s-base').value = s.llm.base_url; $('#s-key').value = '';
   $('#s-key').placeholder = s.llm.api_key ? '•••• stored — blank keeps it' : 'api key';
+  if ($('#s-fb-base')) $('#s-fb-base').value = s.llm.fallback_base_url || '';
+  if ($('#s-fb-model')) $('#s-fb-model').value = s.llm.fallback_model || '';
   $('#s-temp').value = s.llm.temperature; $('#s-maxtok').value = s.llm.max_tokens;
   $('#s-nothink').checked = s.llm.no_thinking !== false;
   $('#s-overwrite').checked = s.autofill.overwrite_filled;
@@ -999,6 +1017,8 @@ $('#s-save').onclick = async () => {
   const patch = {
     llm: {
       provider: $('#s-provider').value, model: $('#s-model').value.trim(), base_url: $('#s-base').value.trim(),
+      fallback_base_url: $('#s-fb-base') ? $('#s-fb-base').value.trim() : '',
+      fallback_model: $('#s-fb-model') ? $('#s-fb-model').value.trim() : '',
       temperature: parseFloat($('#s-temp').value || '0.4'), max_tokens: parseInt($('#s-maxtok').value || '8000', 10),
       no_thinking: $('#s-nothink').checked,
     },
@@ -1047,13 +1067,15 @@ function formatModelTest(r, vision) {
   const rows = (r.results || []).map((x) => {
     const secs = ((x.elapsed_ms || 0) / 1000).toFixed(1) + 's';
     const loaded = x.loaded === true ? ' · loaded' : (x.loaded === false ? ' · not loaded' : '');
-    if (x.ok) return `✓ ${x.model} — ${vision ? 'accepts images' : 'answered'} in ${secs}${loaded}`;
-    if (x.busy) return `⏸ ${x.model} — busy: server has another model loaded (${secs})${loaded}\n    ${x.error || ''}`;
-    return `✗ ${x.model} — failed in ${secs}${loaded}\n    ${x.error || ''}`;
+    const role = x.role === 'fallback' ? '[Fallback] ' : (x.role === 'primary' ? '[Primary] ' : '');
+    if (x.ok) return `✓ ${role}${x.model} — ${vision ? 'accepts images' : 'answered'} in ${secs}${loaded}`;
+    if (x.busy) return `⏸ ${role}${x.model} — busy: server has another model loaded (${secs})${loaded}\n    ${x.error || ''}`;
+    return `✗ ${role}${x.model} — failed in ${secs}${loaded}\n    ${x.error || ''}`;
   });
   if (!rows.length && r.error) rows.push('✗ ' + r.error);
   const llm = r.llm || {};
-  const tail = llm.active_model ? `\n\nLast model used for real work: ${llm.active_model}` : '';
+  const roleWord = llm.active_role === 'fallback' ? 'Fallback' : 'Primary';
+  const tail = llm.active_model ? `\n\nModel in charge: ${roleWord} · ${llm.active_model}${llm.active_base_url ? ' (' + llm.active_base_url + ')' : ''}` : '';
   return rows.join('\n') + tail;
 }
 
@@ -1083,6 +1105,7 @@ if ($('#s-test-vision')) {
       $('#s-test-out').textContent = formatModelTest(r, true);
       modelTestToast(r, true);
     } catch (e) { $('#s-test-out').textContent = e.message; toast(e.message, 'err'); }
+    loadStatus();
   };
 }
 

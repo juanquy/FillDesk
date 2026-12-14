@@ -138,6 +138,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
         # answer, which truncates long JSON packets. Off by default; the field is
         # sent as enable_thinking=false and ignored by providers that lack it.
         "no_thinking": True,
+        "fallback_base_url": "",       # e.g. http://127.0.0.1:8080/v1 (local llama.cpp)
+        "fallback_model": "",
+        "fallback_api_key": "",
     },
     "autofill": {
         "overwrite_filled": False,     # leave recruiter-prefilled values alone
